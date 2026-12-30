@@ -1,0 +1,32 @@
+[package]
+name = "colibri-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin C / JNI bridge wrapping gpui-mobile behind a single crate"
+
+[lib]
+name = "colibri_ffi"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+colibri-core.workspace = true
+colibri-state.workspace = true
+colibri-ui-models.workspace = true
+colibri-gpui.workspace = true
+gpui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+gpui-mobile.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+ndk.workspace = true
+android_logger.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true

@@ -1,0 +1,768 @@
+package dev.colibri.mobile
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/**
+ * Pure Kotlin mirror of `colibri-ui-models`.
+ *
+ * Uses `classDiscriminator = "type"` and snake_case `@SerialName` tags to match
+ * Rust's `#[serde(tag = "type", rename_all = "snake_case")]` contract exactly.
+ */
+@Serializable
+sealed class HostEvent {
+    @Serializable
+    @SerialName("sheet_dismissed")
+    data class SheetDismissed(val id: String) : HostEvent()
+
+    @Serializable
+    @SerialName("safe_area_changed")
+    data class SafeAreaChanged(
+        val top: Float,
+        val bottom: Float,
+        val left: Float,
+        val right: Float,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("keyboard_inset_changed")
+    data class KeyboardInsetChanged(
+        val height: Float,
+        @SerialName("animation_duration_ms") val animationDurationMs: Int,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("composer_submitted")
+    data class ComposerSubmitted(val text: String) : HostEvent()
+
+    @Serializable
+    @SerialName("composer_height_changed")
+    data class ComposerHeightChanged(val height: Float) : HostEvent()
+
+    @Serializable
+    @SerialName("top_chrome_height_changed")
+    data class TopChromeHeightChanged(val height: Float) : HostEvent()
+
+    @Serializable
+    @SerialName("theme_changed")
+    data class ThemeChanged(@SerialName("is_dark") val isDark: Boolean) : HostEvent()
+
+    @Serializable
+    @SerialName("sheet_action_triggered")
+    data class SheetActionTriggered(
+        @SerialName("sheet_id") val sheetId: String,
+        val action: SheetAction,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("context_menu_item_selected")
+    data class ContextMenuItemSelected(
+        @SerialName("menu_id") val menuId: String,
+        @SerialName("item_id") val itemId: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("context_menu_dismissed")
+    data class ContextMenuDismissed(@SerialName("menu_id") val menuId: String) : HostEvent()
+
+    @Serializable
+    @SerialName("reply_cleared")
+    data object ReplyCleared : HostEvent()
+
+    @Serializable
+    @SerialName("composer_draft_changed")
+    data class ComposerDraftChanged(val text: String) : HostEvent()
+
+    @Serializable
+    @SerialName("edit_cleared")
+    data object EditCleared : HostEvent()
+
+    @Serializable
+    @SerialName("attachment_added")
+    data class AttachmentAdded(
+        @SerialName("local_path") val localPath: String,
+        @SerialName("file_name") val fileName: String,
+        @SerialName("mime_type") val mimeType: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("attachment_removed")
+    data class AttachmentRemoved(val index: Int) : HostEvent()
+
+    @Serializable
+    @SerialName("open_edit_profile_sheet")
+    data object OpenEditProfileSheet : HostEvent()
+
+    @Serializable
+    @SerialName("save_profile")
+    data class SaveProfile(
+        @SerialName("display_name") val displayName: String,
+        val description: String,
+        val pronouns: String,
+        @SerialName("sync_bluesky") val syncBluesky: Boolean,
+        @SerialName("accent_color") val accentColor: String? = null,
+        @SerialName("banner_color") val bannerColor: String? = null,
+        @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+        @SerialName("clear_avatar") val clearAvatar: Boolean = false,
+        @SerialName("online_state") val onlineState: String = "online",
+        @SerialName("status_text") val statusText: String = "",
+        @SerialName("status_emoji") val statusEmoji: String = "",
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("set_online_status")
+    data class SetOnlineStatus(
+        @SerialName("online_state") val onlineState: String,
+        @SerialName("status_text") val statusText: String = "",
+        @SerialName("status_emoji") val statusEmoji: String = "",
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("start_oauth_login")
+    data class StartOAuthLogin(
+        val handle: String,
+        @SerialName("appview_url") val appviewUrl: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("auth_callback_received")
+    data class AuthCallbackReceived(val url: String) : HostEvent()
+
+    @Serializable
+    @SerialName("auth_cancelled")
+    data object AuthCancelled : HostEvent()
+
+    @Serializable
+    @SerialName("login_with_app_password")
+    data class LoginWithAppPassword(
+        val identifier: String,
+        @SerialName("app_password") val appPassword: String,
+        @SerialName("pds_url") val pdsUrl: String? = null,
+        @SerialName("appview_url") val appviewUrl: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("enter_demo_mode")
+    data object EnterDemoMode : HostEvent()
+
+    @Serializable
+    @SerialName("sign_out")
+    data object SignOut : HostEvent()
+
+    @Serializable
+    @SerialName("space_selected")
+    data class SpaceSelected(@SerialName("space_id") val spaceId: String) : HostEvent()
+
+    @Serializable
+    @SerialName("channel_selected")
+    data class ChannelSelected(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("channel_id") val channelId: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("refresh_channel")
+    data object RefreshChannel : HostEvent()
+
+    @Serializable
+    @SerialName("open_account_sheet")
+    data object OpenAccountSheet : HostEvent()
+
+    @Serializable
+    @SerialName("open_channel_info_sheet")
+    data object OpenChannelInfoSheet : HostEvent()
+
+    @Serializable
+    @SerialName("open_emoji_pack_sheet")
+    data class OpenEmojiPackSheet(
+        @SerialName("owner_did") val ownerDid: String,
+        @SerialName("pack_rkey") val packRkey: String,
+    ) : HostEvent()
+}
+
+@Serializable
+sealed class SheetAction {
+    @Serializable
+    @SerialName("reply_to_message")
+    data class ReplyToMessage(@SerialName("message_id") val messageId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("edit_message")
+    data class EditMessage(@SerialName("message_id") val messageId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("delete_message")
+    data class DeleteMessage(@SerialName("message_id") val messageId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("copy_message_text")
+    data class CopyMessageText(@SerialName("message_id") val messageId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("toggle_reaction")
+    data class ToggleReaction(
+        @SerialName("message_id") val messageId: String,
+        val emoji: String,
+    ) : SheetAction()
+
+    @Serializable
+    @SerialName("toggle_follow_emoji_pack")
+    data class ToggleFollowEmojiPack(@SerialName("pack_uri") val packUri: String) : SheetAction()
+
+    @Serializable
+    @SerialName("insert_emoji_into_composer")
+    data class InsertEmojiIntoComposer(val shortcode: String) : SheetAction()
+
+    @Serializable
+    @SerialName("open_external_url")
+    data class OpenExternalUrl(val url: String) : SheetAction()
+
+    @Serializable
+    @SerialName("open_edit_profile")
+    data object OpenEditProfile : SheetAction()
+
+    @Serializable
+    @SerialName("simulate_incoming_message")
+    data object SimulateIncomingMessage : SheetAction()
+
+    @Serializable
+    @SerialName("refresh_channel")
+    data object RefreshChannel : SheetAction()
+
+    @Serializable
+    @SerialName("switch_to_demo")
+    data object SwitchToDemo : SheetAction()
+
+    @Serializable
+    @SerialName("sign_out")
+    data object SignOut : SheetAction()
+
+    @Serializable
+    @SerialName("close")
+    data object Close : SheetAction()
+}
+
+@Serializable
+sealed class UiAction {
+    @Serializable
+    @SerialName("present_sheet")
+    data class PresentSheet(
+        val id: String,
+        val detent: SheetDetent,
+        val payload: SheetPayload,
+    ) : UiAction()
+
+    @Serializable
+    @SerialName("dismiss_sheet")
+    data class DismissSheet(val id: String) : UiAction()
+
+    @Serializable
+    @SerialName("show_context_menu")
+    data class ShowContextMenu(
+        val id: String,
+        val items: List<ContextMenuItem>,
+        val anchor: ScreenPoint,
+    ) : UiAction()
+
+    @Serializable
+    @SerialName("trigger_haptic")
+    data class TriggerHaptic(val kind: HapticKind) : UiAction()
+
+    @Serializable
+    @SerialName("set_status_bar_style")
+    data class SetStatusBarStyle(val style: StatusBarStyle) : UiAction()
+
+    @Serializable
+    @SerialName("open_auth_url")
+    data class OpenAuthUrl(
+        val url: String,
+        @SerialName("callback_scheme") val callbackScheme: String,
+    ) : UiAction()
+
+    @Serializable
+    @SerialName("open_external_url")
+    data class OpenExternalUrl(
+        val url: String,
+    ) : UiAction()
+
+    @Serializable
+    @SerialName("copy_to_clipboard")
+    data class CopyToClipboard(
+        val text: String,
+    ) : UiAction()
+}
+
+@Serializable
+enum class SheetDetent {
+    @SerialName("medium")
+    MEDIUM,
+
+    @SerialName("large")
+    LARGE,
+}
+
+@Serializable
+sealed class SheetPayload {
+    @Serializable
+    @SerialName("message_detail")
+    data class MessageDetail(
+        @SerialName("message_id") val messageId: String,
+        @SerialName("author_name") val authorName: String,
+        @SerialName("author_handle") val authorHandle: String,
+        @SerialName("author_avatar_url") val authorAvatarUrl: String? = null,
+        @SerialName("author_avatar_local_path") val authorAvatarLocalPath: String? = null,
+        val timestamp: String,
+        val body: String,
+        @SerialName("thread_reply_count") val threadReplyCount: Int,
+        val reactions: List<ReactionModel> = emptyList(),
+        @SerialName("bridged_source") val bridgedSource: String? = null,
+        @SerialName("is_mine") val isMine: Boolean = false,
+        val edited: Boolean = false,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("channel_info")
+    data class ChannelInfo(
+        @SerialName("space_name") val spaceName: String,
+        @SerialName("channel_name") val channelName: String,
+        val topic: String,
+        @SerialName("member_count") val memberCount: Int,
+        @SerialName("connection_label") val connectionLabel: String,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("account_profile")
+    data class AccountProfile(
+        @SerialName("display_name") val displayName: String,
+        val handle: String,
+        val did: String,
+        @SerialName("avatar_url") val avatarUrl: String? = null,
+        @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+        val description: String = "",
+        val pronouns: String = "",
+        @SerialName("accent_color") val accentColor: String? = null,
+        @SerialName("banner_color") val bannerColor: String? = null,
+        @SerialName("sync_bluesky") val syncBluesky: Boolean = false,
+        @SerialName("online_state") val onlineState: String = "online",
+        @SerialName("status_text") val statusText: String = "",
+        @SerialName("status_emoji") val statusEmoji: String = "",
+        @SerialName("can_edit") val canEdit: Boolean = true,
+        @SerialName("pds_url") val pdsUrl: String,
+        @SerialName("appview_url") val appviewUrl: String,
+        @SerialName("auth_method_label") val authMethodLabel: String,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("edit_profile")
+    data class EditProfile(
+        @SerialName("display_name") val displayName: String,
+        val handle: String,
+        val description: String = "",
+        val pronouns: String = "",
+        @SerialName("avatar_url") val avatarUrl: String? = null,
+        @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+        @SerialName("accent_color") val accentColor: String? = null,
+        @SerialName("banner_color") val bannerColor: String? = null,
+        @SerialName("sync_bluesky") val syncBluesky: Boolean = false,
+        @SerialName("online_state") val onlineState: String = "online",
+        @SerialName("status_text") val statusText: String = "",
+        @SerialName("status_emoji") val statusEmoji: String = "",
+        @SerialName("is_saving") val isSaving: Boolean = false,
+        val error: String? = null,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("emoji_pack")
+    data class EmojiPack(
+        @SerialName("pack_uri") val packUri: String,
+        @SerialName("owner_did") val ownerDid: String,
+        val name: String,
+        val description: String = "",
+        val emojis: List<CustomEmojiModel> = emptyList(),
+        @SerialName("focused_emoji") val focusedEmoji: CustomEmojiModel? = null,
+        @SerialName("is_followed") val isFollowed: Boolean = false,
+        @SerialName("is_loading") val isLoading: Boolean = false,
+        @SerialName("is_updating") val isUpdating: Boolean = false,
+        val error: String? = null,
+        @SerialName("web_url") val webUrl: String? = null,
+    ) : SheetPayload()
+}
+
+@Serializable
+sealed class AuthStatus {
+    @Serializable
+    @SerialName("signed_out")
+    data object SignedOut : AuthStatus()
+
+    @Serializable
+    @SerialName("signing_in")
+    data class SigningIn(val stage: String) : AuthStatus()
+
+    @Serializable
+    @SerialName("signed_in")
+    data object SignedIn : AuthStatus()
+
+    @Serializable
+    @SerialName("demo")
+    data object Demo : AuthStatus()
+}
+
+@Serializable
+enum class AuthMethodLabel {
+    @SerialName("oauth")
+    OAUTH,
+
+    @SerialName("app_password")
+    APP_PASSWORD,
+
+    @SerialName("demo")
+    DEMO,
+}
+
+@Serializable
+data class AuthSnapshot(
+    val status: AuthStatus = AuthStatus.SignedOut,
+    val did: String? = null,
+    val handle: String? = null,
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+    val description: String = "",
+    val pronouns: String = "",
+    @SerialName("accent_color") val accentColor: String? = null,
+    @SerialName("banner_color") val bannerColor: String? = null,
+    @SerialName("sync_bluesky") val syncBluesky: Boolean = false,
+    @SerialName("online_state") val onlineState: String = "online",
+    @SerialName("status_text") val statusText: String = "",
+    @SerialName("status_emoji") val statusEmoji: String = "",
+    @SerialName("pds_url") val pdsUrl: String? = null,
+    @SerialName("appview_url") val appviewUrl: String = "https://api.colibri.social",
+    @SerialName("auth_method") val authMethod: AuthMethodLabel = AuthMethodLabel.OAUTH,
+    val error: String? = null,
+)
+
+@Serializable
+enum class ChannelKindModel {
+    @SerialName("text")
+    TEXT,
+
+    @SerialName("voice")
+    VOICE,
+}
+
+@Serializable
+data class SpaceSummaryModel(
+    val id: String,
+    val name: String,
+    val initials: String,
+    @SerialName("accent_color") val accentColor: Long,
+    @SerialName("member_count") val memberCount: Int,
+    @SerialName("icon_url") val iconUrl: String? = null,
+    @SerialName("icon_local_path") val iconLocalPath: String? = null,
+)
+
+@Serializable
+data class ChannelSummaryModel(
+    val id: String,
+    @SerialName("space_id") val spaceId: String,
+    val name: String,
+    val topic: String,
+    val kind: ChannelKindModel,
+    @SerialName("can_post") val canPost: Boolean = true,
+)
+
+@Serializable
+data class MemberSummaryModel(
+    val did: String,
+    val handle: String,
+    @SerialName("display_name") val displayName: String,
+    val initials: String,
+    @SerialName("avatar_color") val avatarColor: Long,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+    @SerialName("online_state") val onlineState: String = "offline",
+    @SerialName("is_bot") val isBot: Boolean = false,
+)
+
+@Serializable
+data class ContextMenuItem(
+    val id: String,
+    val title: String,
+    val destructive: Boolean = false,
+)
+
+@Serializable
+data class ScreenPoint(
+    val x: Float,
+    val y: Float,
+)
+
+@Serializable
+enum class HapticKind {
+    @SerialName("selection")
+    SELECTION,
+
+    @SerialName("light_impact")
+    LIGHT_IMPACT,
+
+    @SerialName("medium_impact")
+    MEDIUM_IMPACT,
+
+    @SerialName("success")
+    SUCCESS,
+}
+
+@Serializable
+enum class StatusBarStyle {
+    @SerialName("light_content")
+    LIGHT_CONTENT,
+
+    @SerialName("dark_content")
+    DARK_CONTENT,
+}
+
+@Serializable
+enum class ConnectionStatus {
+    @SerialName("connected")
+    CONNECTED,
+
+    @SerialName("syncing")
+    SYNCING,
+
+    @SerialName("offline")
+    OFFLINE,
+}
+
+@Serializable
+data class CanvasInsets(
+    val top: Float = 68f,
+    val bottom: Float = 76f,
+    val left: Float = 0f,
+    val right: Float = 0f,
+    @SerialName("safe_top") val safeTop: Float = 0f,
+    @SerialName("safe_bottom") val safeBottom: Float = 0f,
+    @SerialName("top_chrome_height") val topChromeHeight: Float = 68f,
+    @SerialName("composer_height") val composerHeight: Float = 76f,
+    @SerialName("keyboard_height") val keyboardHeight: Float = 0f,
+    @SerialName("keyboard_animation_ms") val keyboardAnimationMs: Int = 0,
+)
+
+@Serializable
+data class ReplyBannerModel(
+    @SerialName("message_id") val messageId: String,
+    @SerialName("author_name") val authorName: String,
+    val preview: String,
+)
+
+@Serializable
+data class EditingBannerModel(
+    @SerialName("message_id") val messageId: String,
+    @SerialName("original_text") val originalText: String,
+)
+
+@Serializable
+data class ComposerAttachmentModel(
+    @SerialName("local_path") val localPath: String,
+    @SerialName("file_name") val fileName: String,
+    @SerialName("mime_type") val mimeType: String,
+    @SerialName("is_image") val isImage: Boolean = false,
+    @SerialName("byte_size") val byteSize: Long = 0L,
+)
+
+@Serializable
+data class ComposerSnapshot(
+    val placeholder: String = "Message #welcome",
+    val enabled: Boolean = false,
+    @SerialName("reply_to") val replyTo: ReplyBannerModel? = null,
+    val editing: EditingBannerModel? = null,
+    @SerialName("draft_text") val draftText: String = "",
+    @SerialName("draft_revision") val draftRevision: Long = 0L,
+    @SerialName("pending_attachments") val pendingAttachments: List<ComposerAttachmentModel> = emptyList(),
+    @SerialName("max_chars") val maxChars: Int = 2048,
+)
+
+@Serializable
+data class ActiveSheetSnapshot(
+    val id: String,
+    val detent: SheetDetent,
+    val payload: SheetPayload,
+)
+
+@Serializable
+data class AuthorModel(
+    @SerialName("display_name") val displayName: String,
+    val handle: String,
+    val initials: String,
+    @SerialName("avatar_color") val avatarColor: Long,
+    @SerialName("role_badge") val roleBadge: String? = null,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+)
+
+@Serializable
+data class CustomEmojiModel(
+    val uri: String,
+    val cid: String? = null,
+    val name: String,
+    val shortcode: String,
+    @SerialName("image_url") val imageUrl: String? = null,
+    @SerialName("image_local_path") val imageLocalPath: String? = null,
+    val alt: String? = null,
+    @SerialName("pack_name") val packName: String? = null,
+    val animated: Boolean = false,
+)
+
+@Serializable
+enum class EmojiPackKindModel {
+    @SerialName("space")
+    SPACE,
+
+    @SerialName("followed")
+    FOLLOWED,
+
+    @SerialName("library")
+    LIBRARY,
+
+    @SerialName("discovered")
+    DISCOVERED,
+}
+
+@Serializable
+data class EmojiPackModel(
+    val id: String,
+    @SerialName("owner_did") val ownerDid: String = "",
+    @SerialName("pack_rkey") val packRkey: String? = null,
+    val name: String,
+    val description: String = "",
+    val kind: EmojiPackKindModel = EmojiPackKindModel.DISCOVERED,
+    @SerialName("is_followed") val isFollowed: Boolean = false,
+    @SerialName("icon_url") val iconUrl: String? = null,
+    @SerialName("icon_local_path") val iconLocalPath: String? = null,
+    val emojis: List<CustomEmojiModel> = emptyList(),
+)
+
+@Serializable
+data class ReactionModel(
+    val emoji: String,
+    val count: Int,
+    @SerialName("reacted_by_me") val reactedByMe: Boolean,
+    @SerialName("custom_emoji_uri") val customEmojiUri: String? = null,
+    @SerialName("custom_emoji_url") val customEmojiUrl: String? = null,
+    @SerialName("custom_emoji_local_path") val customEmojiLocalPath: String? = null,
+)
+
+@Serializable
+enum class AttachmentKindModel {
+    @SerialName("image")
+    IMAGE,
+
+    @SerialName("link")
+    LINK,
+
+    @SerialName("code")
+    CODE,
+
+    @SerialName("file")
+    FILE,
+}
+
+@Serializable
+data class AttachmentCardModel(
+    val title: String,
+    val subtitle: String,
+    val kind: AttachmentKindModel,
+    @SerialName("accent_color") val accentColor: Long,
+    val url: String? = null,
+    @SerialName("preview_url") val previewUrl: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val alt: String? = null,
+)
+
+@Serializable
+enum class MentionKindModel {
+    @SerialName("user")
+    USER,
+
+    @SerialName("channel")
+    CHANNEL,
+
+    @SerialName("role")
+    ROLE,
+}
+
+@Serializable
+data class RichTextSpanModel(
+    @SerialName("byte_start") val byteStart: Int,
+    @SerialName("byte_end") val byteEnd: Int,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strikethrough: Boolean = false,
+    val code: Boolean = false,
+    val spoiler: Boolean = false,
+    val heading: Boolean = false,
+    val subtext: Boolean = false,
+    @SerialName("link_url") val linkUrl: String? = null,
+    @SerialName("mention_kind") val mentionKind: MentionKindModel? = null,
+    @SerialName("custom_emoji_uri") val customEmojiUri: String? = null,
+    @SerialName("custom_emoji_url") val customEmojiUrl: String? = null,
+    @SerialName("custom_emoji_name") val customEmojiName: String? = null,
+)
+
+@Serializable
+data class ReplyQuoteModel(
+    @SerialName("message_id") val messageId: String,
+    @SerialName("author_name") val authorName: String,
+    val preview: String,
+    @SerialName("author_avatar_url") val authorAvatarUrl: String? = null,
+)
+
+@Serializable
+data class FeedItemModel(
+    val id: String,
+    val author: AuthorModel,
+    val timestamp: String,
+    val body: String,
+    @SerialName("rich_spans") val richSpans: List<RichTextSpanModel> = emptyList(),
+    @SerialName("reply_to") val replyTo: ReplyQuoteModel? = null,
+    val reactions: List<ReactionModel> = emptyList(),
+    val attachment: AttachmentCardModel? = null,
+    @SerialName("thread_reply_count") val threadReplyCount: Int = 0,
+    @SerialName("bridged_label") val bridgedLabel: String? = null,
+    @SerialName("is_mine") val isMine: Boolean = false,
+    val edited: Boolean = false,
+    @SerialName("grouped_with_prev") val groupedWithPrev: Boolean = false,
+)
+
+@Serializable
+data class ViewSnapshot(
+    val version: Long = 0,
+    @SerialName("scroll_to_bottom_seq") val scrollToBottomSeq: Long = 0,
+    val auth: AuthSnapshot = AuthSnapshot(),
+    val spaces: List<SpaceSummaryModel> = emptyList(),
+    val channels: List<ChannelSummaryModel> = emptyList(),
+    val members: List<MemberSummaryModel> = emptyList(),
+    @SerialName("custom_emojis") val customEmojis: List<CustomEmojiModel> = emptyList(),
+    @SerialName("emoji_packs") val emojiPacks: List<EmojiPackModel> = emptyList(),
+    @SerialName("active_space_id") val activeSpaceId: String = "",
+    @SerialName("active_channel_id") val activeChannelId: String = "",
+    @SerialName("space_name") val spaceName: String = "Colibri",
+    @SerialName("channel_name") val channelName: String = "welcome",
+    @SerialName("channel_topic") val channelTopic: String = "",
+    @SerialName("unread_count") val unreadCount: Int = 0,
+    @SerialName("is_dark") val isDark: Boolean = true,
+    @SerialName("is_loading_messages") val isLoadingMessages: Boolean = false,
+    @SerialName("feed_banner") val feedBanner: String? = null,
+    @SerialName("connection_status") val connectionStatus: ConnectionStatus = ConnectionStatus.OFFLINE,
+    val composer: ComposerSnapshot = ComposerSnapshot(),
+    @SerialName("active_sheet") val activeSheet: ActiveSheetSnapshot? = null,
+    @SerialName("canvas_insets") val canvasInsets: CanvasInsets = CanvasInsets(),
+    val items: List<FeedItemModel> = emptyList(),
+)
+
+@Serializable
+data class BridgeUpdate(
+    val snapshot: ViewSnapshot? = null,
+    val actions: List<UiAction> = emptyList(),
+)

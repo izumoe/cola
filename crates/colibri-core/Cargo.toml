@@ -1,0 +1,23 @@
+[package]
+name = "colibri-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust Colibri domain models, ATProto OAuth/DPoP/XRPC client, streaming parser, and persistence"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+log.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+tungstenite.workspace = true
+p256.workspace = true
+sha2.workspace = true
+base64.workspace = true
+rand.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

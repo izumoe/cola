@@ -1,0 +1,1130 @@
+//! Pure data/layout contract shared across GPUI, Kotlin (Android), and Swift (iOS).
+//!
+//! This crate MUST remain strictly free of `gpui`, `jni`, `ndk`, `objc2`, and UI toolkit
+//! dependencies so unit tests and native shells stay decoupled from the renderer graph.
+
+use serde::{Deserialize, Serialize};
+
+/// Events sent from native host shells (Swift / Kotlin) into Rust.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HostEvent {
+    SheetDismissed {
+        id: String,
+    },
+    SafeAreaChanged {
+        top: f32,
+        bottom: f32,
+        left: f32,
+        right: f32,
+    },
+    KeyboardInsetChanged {
+        height: f32,
+        animation_duration_ms: u32,
+    },
+    ComposerSubmitted {
+        text: String,
+    },
+    ComposerHeightChanged {
+        height: f32,
+    },
+    TopChromeHeightChanged {
+        height: f32,
+    },
+    ThemeChanged {
+        is_dark: bool,
+    },
+    SheetActionTriggered {
+        sheet_id: String,
+        action: SheetAction,
+    },
+    ContextMenuItemSelected {
+        menu_id: String,
+        item_id: String,
+    },
+    ContextMenuDismissed {
+        menu_id: String,
+    },
+    ReplyCleared,
+    ComposerDraftChanged {
+        text: String,
+    },
+    EditCleared,
+    AttachmentAdded {
+        local_path: String,
+        file_name: String,
+        mime_type: String,
+    },
+    AttachmentRemoved {
+        index: usize,
+    },
+    OpenEditProfileSheet,
+    SaveProfile {
+        display_name: String,
+        description: String,
+        pronouns: String,
+        sync_bluesky: bool,
+        accent_color: Option<String>,
+        banner_color: Option<String>,
+        avatar_local_path: Option<String>,
+        clear_avatar: bool,
+        online_state: String,
+        status_text: String,
+        status_emoji: String,
+    },
+    SetOnlineStatus {
+        online_state: String,
+        status_text: String,
+        status_emoji: String,
+    },
+    // Auth & Discord-style Space/Channel navigation events
+    #[serde(rename = "start_oauth_login")]
+    StartOAuthLogin {
+        handle: String,
+        appview_url: String,
+    },
+    AuthCallbackReceived {
+        url: String,
+    },
+    AuthCancelled,
+    LoginWithAppPassword {
+        identifier: String,
+        app_password: String,
+        pds_url: Option<String>,
+        appview_url: String,
+    },
+    EnterDemoMode,
+    SignOut,
+    SpaceSelected {
+        space_id: String,
+    },
+    ChannelSelected {
+        space_id: String,
+        channel_id: String,
+    },
+    RefreshChannel,
+    OpenAccountSheet,
+    OpenChannelInfoSheet,
+    OpenEmojiPackSheet {
+        owner_did: String,
+        pack_rkey: String,
+    },
+}
+
+/// Actions dispatched from a native modal sheet back into Rust state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SheetAction {
+    ReplyToMessage { message_id: String },
+    EditMessage { message_id: String },
+    DeleteMessage { message_id: String },
+    CopyMessageText { message_id: String },
+    ToggleReaction { message_id: String, emoji: String },
+    ToggleFollowEmojiPack { pack_uri: String },
+    InsertEmojiIntoComposer { shortcode: String },
+    OpenExternalUrl { url: String },
+    OpenEditProfile,
+    SimulateIncomingMessage,
+    RefreshChannel,
+    SwitchToDemo,
+    SignOut,
+    Close,
+}
+
+/// Typed asynchronous intents emitted from Rust for main-thread consumption by the host shell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiAction {
+    PresentSheet {
+        id: String,
+        detent: SheetDetent,
+        payload: SheetPayload,
+    },
+    DismissSheet {
+        id: String,
+    },
+    ShowContextMenu {
+        id: String,
+        items: Vec<ContextMenuItem>,
+        anchor: ScreenPoint,
+    },
+    TriggerHaptic {
+        kind: HapticKind,
+    },
+    SetStatusBarStyle {
+        style: StatusBarStyle,
+    },
+    OpenAuthUrl {
+        url: String,
+        callback_scheme: String,
+    },
+    OpenExternalUrl {
+        url: String,
+    },
+    CopyToClipboard {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SheetDetent {
+    Medium,
+    Large,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SheetPayload {
+    MessageDetail {
+        message_id: String,
+        author_name: String,
+        author_handle: String,
+        #[serde(default)]
+        author_avatar_url: Option<String>,
+        #[serde(default)]
+        author_avatar_local_path: Option<String>,
+        timestamp: String,
+        body: String,
+        thread_reply_count: u32,
+        reactions: Vec<ReactionModel>,
+        bridged_source: Option<String>,
+        #[serde(default)]
+        is_mine: bool,
+        #[serde(default)]
+        edited: bool,
+    },
+    ChannelInfo {
+        space_name: String,
+        channel_name: String,
+        topic: String,
+        member_count: u32,
+        connection_label: String,
+    },
+    AccountProfile {
+        display_name: String,
+        handle: String,
+        did: String,
+        #[serde(default)]
+        avatar_url: Option<String>,
+        #[serde(default)]
+        avatar_local_path: Option<String>,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        pronouns: String,
+        #[serde(default)]
+        accent_color: Option<String>,
+        #[serde(default)]
+        banner_color: Option<String>,
+        #[serde(default)]
+        sync_bluesky: bool,
+        #[serde(default = "default_online_state")]
+        online_state: String,
+        #[serde(default)]
+        status_text: String,
+        #[serde(default)]
+        status_emoji: String,
+        #[serde(default = "default_true")]
+        can_edit: bool,
+        pds_url: String,
+        appview_url: String,
+        auth_method_label: String,
+    },
+    EditProfile {
+        display_name: String,
+        handle: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        pronouns: String,
+        #[serde(default)]
+        avatar_url: Option<String>,
+        #[serde(default)]
+        avatar_local_path: Option<String>,
+        #[serde(default)]
+        accent_color: Option<String>,
+        #[serde(default)]
+        banner_color: Option<String>,
+        #[serde(default)]
+        sync_bluesky: bool,
+        #[serde(default = "default_online_state")]
+        online_state: String,
+        #[serde(default)]
+        status_text: String,
+        #[serde(default)]
+        status_emoji: String,
+        #[serde(default)]
+        is_saving: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    EmojiPack {
+        pack_uri: String,
+        owner_did: String,
+        name: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        emojis: Vec<CustomEmojiModel>,
+        #[serde(default)]
+        focused_emoji: Option<CustomEmojiModel>,
+        #[serde(default)]
+        is_followed: bool,
+        #[serde(default)]
+        is_loading: bool,
+        #[serde(default)]
+        is_updating: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        web_url: Option<String>,
+    },
+}
+
+fn default_online_state() -> String {
+    "online".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_max_chars() -> u32 {
+    2048
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuthStatus {
+    SignedOut,
+    SigningIn { stage: String },
+    SignedIn,
+    Demo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethodLabel {
+    #[serde(rename = "oauth")]
+    OAuth,
+    AppPassword,
+    Demo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthSnapshot {
+    pub status: AuthStatus,
+    pub did: Option<String>,
+    pub handle: Option<String>,
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_local_path: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub pronouns: String,
+    #[serde(default)]
+    pub accent_color: Option<String>,
+    #[serde(default)]
+    pub banner_color: Option<String>,
+    #[serde(default)]
+    pub sync_bluesky: bool,
+    #[serde(default = "default_online_state")]
+    pub online_state: String,
+    #[serde(default)]
+    pub status_text: String,
+    #[serde(default)]
+    pub status_emoji: String,
+    pub pds_url: Option<String>,
+    pub appview_url: String,
+    pub auth_method: AuthMethodLabel,
+    pub error: Option<String>,
+}
+
+impl Default for AuthSnapshot {
+    fn default() -> Self {
+        Self {
+            status: AuthStatus::Demo,
+            did: Some("did:plc:colibri-demo-local".to_string()),
+            handle: Some("you.colibri.social".to_string()),
+            display_name: Some("You (Prototype)".to_string()),
+            avatar_url: None,
+            avatar_local_path: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".to_string(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: None,
+            appview_url: "https://api.colibri.social".to_string(),
+            auth_method: AuthMethodLabel::Demo,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKindModel {
+    Text,
+    Voice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceSummaryModel {
+    pub id: String,
+    pub name: String,
+    pub initials: String,
+    pub accent_color: u32,
+    pub member_count: u32,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub icon_local_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSummaryModel {
+    pub id: String,
+    pub space_id: String,
+    pub name: String,
+    pub topic: String,
+    pub kind: ChannelKindModel,
+    pub can_post: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberSummaryModel {
+    pub did: String,
+    pub handle: String,
+    pub display_name: String,
+    pub initials: String,
+    pub avatar_color: u32,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_local_path: Option<String>,
+    #[serde(default = "default_online_state")]
+    pub online_state: String,
+    #[serde(default)]
+    pub is_bot: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextMenuItem {
+    pub id: String,
+    pub title: String,
+    pub destructive: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScreenPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HapticKind {
+    Selection,
+    LightImpact,
+    MediumImpact,
+    Success,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusBarStyle {
+    LightContent,
+    DarkContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStatus {
+    Connected,
+    Syncing,
+    Offline,
+}
+
+/// Canonical insets computed in Rust from host-reported safe areas, chrome heights, and IME.
+///
+/// GPUI consumes these values directly and never reads platform safe areas on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CanvasInsets {
+    /// Effective top content inset (`safe_top + top_chrome_height`) in logical dp/pt.
+    pub top: f32,
+    /// Effective bottom content inset (`max(safe_bottom, keyboard_height) + composer_height`).
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+    pub safe_top: f32,
+    pub safe_bottom: f32,
+    pub top_chrome_height: f32,
+    pub composer_height: f32,
+    pub keyboard_height: f32,
+    pub keyboard_animation_ms: u32,
+}
+
+impl Default for CanvasInsets {
+    fn default() -> Self {
+        let top_chrome_height = 68.0;
+        let composer_height = 76.0;
+        Self {
+            top: top_chrome_height,
+            bottom: composer_height,
+            left: 0.0,
+            right: 0.0,
+            safe_top: 0.0,
+            safe_bottom: 0.0,
+            top_chrome_height,
+            composer_height,
+            keyboard_height: 0.0,
+            keyboard_animation_ms: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyBannerModel {
+    pub message_id: String,
+    pub author_name: String,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditingBannerModel {
+    pub message_id: String,
+    pub original_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposerAttachmentModel {
+    pub local_path: String,
+    pub file_name: String,
+    pub mime_type: String,
+    #[serde(default)]
+    pub is_image: bool,
+    #[serde(default)]
+    pub byte_size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComposerSnapshot {
+    pub placeholder: String,
+    pub enabled: bool,
+    pub reply_to: Option<ReplyBannerModel>,
+    #[serde(default)]
+    pub editing: Option<EditingBannerModel>,
+    #[serde(default)]
+    pub draft_text: String,
+    #[serde(default)]
+    pub draft_revision: u64,
+    #[serde(default)]
+    pub pending_attachments: Vec<ComposerAttachmentModel>,
+    #[serde(default = "default_max_chars")]
+    pub max_chars: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveSheetSnapshot {
+    pub id: String,
+    pub detent: SheetDetent,
+    pub payload: SheetPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorModel {
+    pub display_name: String,
+    pub handle: String,
+    pub initials: String,
+    pub avatar_color: u32,
+    pub role_badge: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_local_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEmojiModel {
+    pub uri: String,
+    #[serde(default)]
+    pub cid: Option<String>,
+    pub name: String,
+    pub shortcode: String,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub image_local_path: Option<String>,
+    #[serde(default)]
+    pub alt: Option<String>,
+    #[serde(default)]
+    pub pack_name: Option<String>,
+    #[serde(default)]
+    pub animated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmojiPackKindModel {
+    Space,
+    Followed,
+    Library,
+    Discovered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmojiPackModel {
+    pub id: String,
+    #[serde(default)]
+    pub owner_did: String,
+    #[serde(default)]
+    pub pack_rkey: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub kind: EmojiPackKindModel,
+    #[serde(default)]
+    pub is_followed: bool,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub icon_local_path: Option<String>,
+    #[serde(default)]
+    pub emojis: Vec<CustomEmojiModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionModel {
+    pub emoji: String,
+    pub count: u32,
+    pub reacted_by_me: bool,
+    #[serde(default)]
+    pub custom_emoji_uri: Option<String>,
+    #[serde(default)]
+    pub custom_emoji_url: Option<String>,
+    #[serde(default)]
+    pub custom_emoji_local_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKindModel {
+    Image,
+    Link,
+    Code,
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentCardModel {
+    pub title: String,
+    pub subtitle: String,
+    pub kind: AttachmentKindModel,
+    pub accent_color: u32,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub alt: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MentionKindModel {
+    User,
+    Channel,
+    Role,
+}
+
+/// Non-overlapping, sorted, UTF-8 char-boundary-aligned rich-text span for renderer consumption.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RichTextSpanModel {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub strikethrough: bool,
+    #[serde(default)]
+    pub code: bool,
+    #[serde(default)]
+    pub spoiler: bool,
+    #[serde(default)]
+    pub heading: bool,
+    #[serde(default)]
+    pub subtext: bool,
+    #[serde(default)]
+    pub link_url: Option<String>,
+    #[serde(default)]
+    pub mention_kind: Option<MentionKindModel>,
+    #[serde(default)]
+    pub custom_emoji_uri: Option<String>,
+    #[serde(default)]
+    pub custom_emoji_url: Option<String>,
+    #[serde(default)]
+    pub custom_emoji_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyQuoteModel {
+    pub message_id: String,
+    pub author_name: String,
+    pub preview: String,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedItemModel {
+    pub id: String,
+    pub author: AuthorModel,
+    pub timestamp: String,
+    pub body: String,
+    #[serde(default)]
+    pub rich_spans: Vec<RichTextSpanModel>,
+    pub reply_to: Option<ReplyQuoteModel>,
+    pub reactions: Vec<ReactionModel>,
+    pub attachment: Option<AttachmentCardModel>,
+    pub thread_reply_count: u32,
+    pub bridged_label: Option<String>,
+    pub is_mine: bool,
+    #[serde(default)]
+    pub edited: bool,
+    #[serde(default)]
+    pub grouped_with_prev: bool,
+}
+
+/// Immutable snapshot published by `colibri-state` so native chrome and GPUI stay in sync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewSnapshot {
+    pub version: u64,
+    pub scroll_to_bottom_seq: u64,
+    pub auth: AuthSnapshot,
+    pub spaces: Vec<SpaceSummaryModel>,
+    pub channels: Vec<ChannelSummaryModel>,
+    #[serde(default)]
+    pub members: Vec<MemberSummaryModel>,
+    #[serde(default)]
+    pub custom_emojis: Vec<CustomEmojiModel>,
+    #[serde(default)]
+    pub emoji_packs: Vec<EmojiPackModel>,
+    pub active_space_id: String,
+    pub active_channel_id: String,
+    pub space_name: String,
+    pub channel_name: String,
+    pub channel_topic: String,
+    pub unread_count: u32,
+    pub is_dark: bool,
+    pub is_loading_messages: bool,
+    pub feed_banner: Option<String>,
+    pub connection_status: ConnectionStatus,
+    pub composer: ComposerSnapshot,
+    pub active_sheet: Option<ActiveSheetSnapshot>,
+    pub canvas_insets: CanvasInsets,
+    pub items: Vec<FeedItemModel>,
+}
+
+/// Envelope returned over FFI combining optional new snapshot and pending host actions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BridgeUpdate {
+    pub snapshot: Option<ViewSnapshot>,
+    pub actions: Vec<UiAction>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_event_variants_round_trip_with_snake_case_tags() {
+        let events = vec![
+            HostEvent::SheetDismissed {
+                id: "sheet-1".into(),
+            },
+            HostEvent::SafeAreaChanged {
+                top: 48.0,
+                bottom: 24.0,
+                left: 0.0,
+                right: 0.0,
+            },
+            HostEvent::KeyboardInsetChanged {
+                height: 310.0,
+                animation_duration_ms: 250,
+            },
+            HostEvent::ComposerSubmitted {
+                text: "ship it".into(),
+            },
+            HostEvent::ComposerDraftChanged {
+                text: "drafting...".into(),
+            },
+            HostEvent::EditCleared,
+            HostEvent::AttachmentAdded {
+                local_path: "/tmp/pic.png".into(),
+                file_name: "pic.png".into(),
+                mime_type: "image/png".into(),
+            },
+            HostEvent::AttachmentRemoved { index: 0 },
+            HostEvent::OpenEditProfileSheet,
+            HostEvent::SaveProfile {
+                display_name: "Alice".into(),
+                description: "Builder".into(),
+                pronouns: "she/her".into(),
+                sync_bluesky: true,
+                accent_color: Some("#5865f2".into()),
+                banner_color: Some("#1e1f22".into()),
+                avatar_local_path: None,
+                clear_avatar: false,
+                online_state: "away".into(),
+                status_text: "BRB".into(),
+                status_emoji: "☕".into(),
+            },
+            HostEvent::SetOnlineStatus {
+                online_state: "dnd".into(),
+                status_text: "Focusing".into(),
+                status_emoji: "🎧".into(),
+            },
+            HostEvent::ComposerHeightChanged { height: 72.0 },
+            HostEvent::TopChromeHeightChanged { height: 64.0 },
+            HostEvent::ThemeChanged { is_dark: true },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::ReplyToMessage {
+                    message_id: "tid-seed-0001".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::EditMessage {
+                    message_id: "tid-seed-0001".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::DeleteMessage {
+                    message_id: "tid-seed-0001".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::CopyMessageText {
+                    message_id: "tid-seed-0001".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::ToggleFollowEmojiPack {
+                    pack_uri: "at://did:plc:h/blue.moji.packs.pack/123".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::InsertEmojiIntoComposer {
+                    shortcode: ":neocat_wave:".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::OpenExternalUrl {
+                    url: "https://colibri.social/emoji/did:plc:h/123".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::OpenEditProfile,
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::SignOut,
+            },
+            HostEvent::StartOAuthLogin {
+                handle: "alice.bsky.social".into(),
+                appview_url: "https://api.colibri.social".into(),
+            },
+            HostEvent::AuthCallbackReceived {
+                url: "social.colibri:/oauth/callback?code=abc&state=xyz".into(),
+            },
+            HostEvent::AuthCancelled,
+            HostEvent::LoginWithAppPassword {
+                identifier: "alice.bsky.social".into(),
+                app_password: "xxxx-xxxx-xxxx-xxxx".into(),
+                pds_url: None,
+                appview_url: "https://api.colibri.social".into(),
+            },
+            HostEvent::EnterDemoMode,
+            HostEvent::SignOut,
+            HostEvent::SpaceSelected {
+                space_id: "space-atmosphere".into(),
+            },
+            HostEvent::ChannelSelected {
+                space_id: "space-atmosphere".into(),
+                channel_id: "chan-atproto-oauth".into(),
+            },
+            HostEvent::RefreshChannel,
+            HostEvent::OpenAccountSheet,
+            HostEvent::OpenChannelInfoSheet,
+            HostEvent::OpenEmojiPackSheet {
+                owner_did: "did:plc:h".into(),
+                pack_rkey: "3n5".into(),
+            },
+            HostEvent::ReplyCleared,
+        ];
+
+        for ev in events {
+            let json = serde_json::to_string(&ev).unwrap();
+            let decoded: HostEvent = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, ev);
+        }
+
+        let tagged = serde_json::to_value(HostEvent::StartOAuthLogin {
+            handle: "alice.bsky.social".into(),
+            appview_url: "https://api.colibri.social".into(),
+        })
+        .unwrap();
+        assert_eq!(tagged["type"], "start_oauth_login");
+    }
+
+    #[test]
+    fn ui_action_and_bridge_update_round_trip() {
+        let sample_emoji = CustomEmojiModel {
+            uri: "at://did:plc:alice/blue.moji.collection.item/neocat".into(),
+            cid: Some("bafy1".into()),
+            name: "neocat".into(),
+            shortcode: ":neocat:".into(),
+            image_url: Some("https://api.colibri.social/xrpc/social.colibri.beta.blob.get?did=did:plc:alice&cid=bafk".into()),
+            image_local_path: None,
+            alt: Some("Neocat".into()),
+            pack_name: Some("Neocats".into()),
+            animated: false,
+        };
+        let update = BridgeUpdate {
+            snapshot: Some(ViewSnapshot {
+                version: 3,
+                scroll_to_bottom_seq: 1,
+                auth: AuthSnapshot {
+                    status: AuthStatus::SigningIn {
+                        stage: "Contacting PDS…".into(),
+                    },
+                    did: None,
+                    handle: None,
+                    display_name: None,
+                    avatar_url: None,
+                    avatar_local_path: None,
+                    description: String::new(),
+                    pronouns: String::new(),
+                    accent_color: None,
+                    banner_color: None,
+                    sync_bluesky: false,
+                    online_state: "online".into(),
+                    status_text: String::new(),
+                    status_emoji: String::new(),
+                    pds_url: None,
+                    appview_url: "https://api.colibri.social".into(),
+                    auth_method: AuthMethodLabel::OAuth,
+                    error: None,
+                },
+                spaces: vec![SpaceSummaryModel {
+                    id: "space-1".into(),
+                    name: "ATmosphere".into(),
+                    initials: "AT".into(),
+                    accent_color: 0x5865F2,
+                    member_count: 148,
+                    icon_url: None,
+                    icon_local_path: None,
+                }],
+                channels: vec![ChannelSummaryModel {
+                    id: "chan-1".into(),
+                    space_id: "space-1".into(),
+                    name: "general".into(),
+                    topic: "Hello".into(),
+                    kind: ChannelKindModel::Text,
+                    can_post: true,
+                }],
+                members: vec![MemberSummaryModel {
+                    did: "did:plc:alice".into(),
+                    handle: "alice.bsky.social".into(),
+                    display_name: "Alice".into(),
+                    initials: "A".into(),
+                    avatar_color: 0x5865F2,
+                    avatar_url: None,
+                    avatar_local_path: None,
+                    online_state: "online".into(),
+                    is_bot: false,
+                }],
+                custom_emojis: vec![sample_emoji.clone()],
+                emoji_packs: vec![EmojiPackModel {
+                    id: "at://did:plc:alice/blue.moji.packs.pack/1".into(),
+                    owner_did: "did:plc:alice".into(),
+                    pack_rkey: Some("1".into()),
+                    name: "Neocats".into(),
+                    description: "Cute cats".into(),
+                    kind: EmojiPackKindModel::Followed,
+                    is_followed: true,
+                    icon_url: sample_emoji.image_url.clone(),
+                    icon_local_path: None,
+                    emojis: vec![sample_emoji.clone()],
+                }],
+                active_space_id: "space-1".into(),
+                active_channel_id: "chan-1".into(),
+                space_name: "ATmosphere".into(),
+                channel_name: "general".into(),
+                channel_topic: "Hello".into(),
+                unread_count: 0,
+                is_dark: true,
+                is_loading_messages: false,
+                feed_banner: None,
+                connection_status: ConnectionStatus::Connected,
+                composer: ComposerSnapshot {
+                    placeholder: "Message #general".into(),
+                    enabled: true,
+                    reply_to: None,
+                    editing: Some(EditingBannerModel {
+                        message_id: "m1".into(),
+                        original_text: "orig".into(),
+                    }),
+                    draft_text: "orig".into(),
+                    draft_revision: 2,
+                    pending_attachments: vec![ComposerAttachmentModel {
+                        local_path: "/tmp/a.png".into(),
+                        file_name: "a.png".into(),
+                        mime_type: "image/png".into(),
+                        is_image: true,
+                        byte_size: 42,
+                    }],
+                    max_chars: 2048,
+                },
+                active_sheet: Some(ActiveSheetSnapshot {
+                    id: "sheet-pack-1".into(),
+                    detent: SheetDetent::Large,
+                    payload: SheetPayload::EmojiPack {
+                        pack_uri: "at://did:plc:alice/blue.moji.packs.pack/1".into(),
+                        owner_did: "did:plc:alice".into(),
+                        name: "Neocats".into(),
+                        description: "Cute cats".into(),
+                        emojis: vec![],
+                        focused_emoji: Some(sample_emoji),
+                        is_followed: false,
+                        is_loading: false,
+                        is_updating: false,
+                        error: None,
+                        web_url: Some("https://colibri.social/emoji/did:plc:alice/1".into()),
+                    },
+                }),
+                canvas_insets: CanvasInsets::default(),
+                items: vec![FeedItemModel {
+                    id: "m1".into(),
+                    author: AuthorModel {
+                        display_name: "Alice".into(),
+                        handle: "alice.bsky.social".into(),
+                        initials: "A".into(),
+                        avatar_color: 0x5865F2,
+                        role_badge: None,
+                        avatar_url: None,
+                        avatar_local_path: None,
+                    },
+                    timestamp: "10:00".into(),
+                    body: "Docs :neocat:".into(),
+                    rich_spans: vec![
+                        RichTextSpanModel {
+                            byte_start: 0,
+                            byte_end: 4,
+                            bold: true,
+                            italic: false,
+                            underline: true,
+                            strikethrough: false,
+                            code: false,
+                            spoiler: false,
+                            heading: false,
+                            subtext: false,
+                            link_url: Some("https://colibri.social/docs".into()),
+                            mention_kind: None,
+                            custom_emoji_uri: None,
+                            custom_emoji_url: None,
+                            custom_emoji_name: None,
+                        },
+                        RichTextSpanModel {
+                            byte_start: 5,
+                            byte_end: 13,
+                            bold: false,
+                            italic: false,
+                            underline: false,
+                            strikethrough: false,
+                            code: false,
+                            spoiler: false,
+                            heading: false,
+                            subtext: false,
+                            link_url: None,
+                            mention_kind: None,
+                            custom_emoji_uri: Some("at://did:plc:alice/blue.moji.collection.item/neocat".into()),
+                            custom_emoji_url: Some("https://api.colibri.social/blob".into()),
+                            custom_emoji_name: Some("neocat".into()),
+                        },
+                    ],
+                    reply_to: None,
+                    reactions: vec![ReactionModel {
+                        emoji: ":neocat:".into(),
+                        count: 2,
+                        reacted_by_me: true,
+                        custom_emoji_uri: Some("at://did:plc:alice/blue.moji.collection.item/neocat".into()),
+                        custom_emoji_url: Some("https://api.colibri.social/blob".into()),
+                        custom_emoji_local_path: None,
+                    }],
+                    attachment: None,
+                    thread_reply_count: 0,
+                    bridged_label: None,
+                    is_mine: false,
+                    edited: true,
+                    grouped_with_prev: true,
+                }],
+            }),
+            actions: vec![
+                UiAction::OpenAuthUrl {
+                    url: "https://bsky.social/oauth/authorize?request_uri=abc".into(),
+                    callback_scheme: "social.colibri".into(),
+                },
+                UiAction::OpenExternalUrl {
+                    url: "https://colibri.social/docs".into(),
+                },
+                UiAction::CopyToClipboard {
+                    text: "copied".into(),
+                },
+                UiAction::TriggerHaptic {
+                    kind: HapticKind::LightImpact,
+                },
+            ],
+        };
+
+        let json = serde_json::to_string(&update).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["actions"][0]["type"], "open_auth_url");
+        assert_eq!(value["actions"][1]["type"], "open_external_url");
+        assert_eq!(value["actions"][2]["type"], "copy_to_clipboard");
+        assert_eq!(
+            value["snapshot"]["auth"]["status"]["type"],
+            "signing_in"
+        );
+        assert_eq!(
+            value["snapshot"]["active_sheet"]["payload"]["type"],
+            "emoji_pack"
+        );
+
+        let decoded: BridgeUpdate = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, update);
+    }
+}

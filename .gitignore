@@ -1,0 +1,25 @@
+# Rust build artifacts (Cargo.lock is intentionally committed)
+/target/
+**/*.rs.bk
+
+# Android / Gradle build artifacts
+platforms/android/.gradle/
+platforms/android/.kotlin/
+platforms/android/build/
+platforms/android/app/build/
+platforms/android/local.properties
+platforms/android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.iml
+
+# iOS / Xcode generated artifacts
+platforms/ios/*.xcodeproj/
+platforms/ios/DerivedData/
+platforms/ios/build/
+platforms/ios/Frameworks/
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
