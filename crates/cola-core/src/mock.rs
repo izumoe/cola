@@ -3,7 +3,8 @@
 use crate::auth::AuthSession;
 use crate::models::{
     Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, Channel, ChannelKind,
-    MemberProfile, Message, MessageReplyRef, Reaction, Space, TextFacet,
+    MemberProfile, Message, MessageReplyRef, Reaction, Space, TextFacet, ThreadAnchor,
+    ThreadSummary,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -142,8 +143,43 @@ impl MockColaClient {
         }
     }
 
+    pub fn seed_threads_for_space(&self, space_id: &str) -> Vec<ThreadSummary> {
+        if space_id != "space-atmosphere" {
+            return Vec::new();
+        }
+        // Anchored to `tid-seed-0011` ("When surfaceDestroyed fires on Android..."), which has `thread_replies: 1`.
+        vec![ThreadSummary {
+            id: "thread-demo-surface-lifecycle".to_string(),
+            channel_id: "chan-general".to_string(),
+            space_id: space_id.to_string(),
+            name: "ANativeWindow teardown".to_string(),
+            anchor: Some(ThreadAnchor {
+                space: "chan-general".to_string(),
+                did: "did:plc:mateo003".to_string(),
+                rkey: "tid-seed-0011".to_string(),
+                cid: None,
+            }),
+            created_by: "did:plc:mateo003".to_string(),
+            last_activity_at: "2026-12-30T17:22:00Z".to_string(),
+            message_count: 2,
+            is_private: false,
+            is_closed: false,
+            is_locked: false,
+            can_post: true,
+            following: true,
+            has_unread: false,
+        }]
+    }
+
     pub fn seed_messages_for_channel(&self, channel_id: &str) -> Vec<Message> {
         match channel_id {
+            "thread-demo-surface-lifecycle" => self.build_messages(
+                channel_id,
+                vec![
+                    SeedSpec::msg(2, "09:18", "Blocking on the condvar until the Vulkan swapchain is destroyed avoids any use-after-free when backgrounding.", &[("🛡️", 2)], 0),
+                    SeedSpec::msg(0, "09:20", "Verified on Pixel and emulator rotations: zero surface errors across 50 cycles.", &[("✅", 3)], 0),
+                ],
+            ),
             "chan-atproto" => self.build_messages(
                 channel_id,
                 vec![

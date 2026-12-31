@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -220,6 +221,10 @@ fun NavigationShell(
                         onEvent(HostEvent.ChannelSelected(spaceId = spaceId, channelId = channelId))
                         scope.launch { drawerState.close() }
                     },
+                    onSelectThread = { spaceId, threadId ->
+                        onEvent(HostEvent.ThreadSelected(spaceId = spaceId, threadId = threadId))
+                        scope.launch { drawerState.close() }
+                    },
                     onOpenAccount = {
                         scope.launch { drawerState.close() }
                         onEvent(HostEvent.OpenAccountSheet)
@@ -249,6 +254,7 @@ fun NavigationShell(
                 FloatingChannelBar(
                     snapshot = snapshot,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onCloseThread = { onEvent(HostEvent.CloseThread) },
                     onOpenChannelInfo = { onEvent(HostEvent.OpenChannelInfoSheet) },
                     onRefresh = { onEvent(HostEvent.RefreshChannel) },
                     onToggleTheme = {
@@ -416,6 +422,7 @@ fun NavigationShell(
                         SheetContent(
                             sheet = sheet,
                             customEmojis = snapshot.customEmojis,
+                            isInThread = snapshot.activeThread != null,
                             pickedAvatarPath = pickedAvatarPath,
                             onPickAvatar = onPickAvatar,
                             onClearPickedAvatar = onClearPickedAvatar,
@@ -507,6 +514,7 @@ fun NavigationShell(
 private fun FloatingChannelBar(
     snapshot: ViewSnapshot,
     onOpenDrawer: () -> Unit,
+    onCloseThread: () -> Unit,
     onOpenChannelInfo: () -> Unit,
     onRefresh: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -551,15 +559,26 @@ private fun FloatingChannelBar(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onOpenDrawer),
+                    .clickable(onClick = if (snapshot.activeThread != null) onCloseThread else onOpenDrawer),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_phosphor_list),
-                        contentDescription = "Open channels drawer",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (snapshot.activeThread != null) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_phosphor_caret_right),
+                            contentDescription = "Back to channel",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .rotate(180f),
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_phosphor_list),
+                            contentDescription = "Open channels drawer",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 
@@ -580,14 +599,22 @@ private fun FloatingChannelBar(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "#${snapshot.channelName}",
+                        text = if (snapshot.activeThread != null) {
+                            snapshot.channelName
+                        } else {
+                            "#${snapshot.channelName}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = snapshot.spaceName,
+                        text = if (snapshot.activeThread != null) {
+                            "#${snapshot.activeParentChannelName ?: "channel"} · ${snapshot.spaceName}"
+                        } else {
+                            snapshot.spaceName
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -656,6 +683,7 @@ private fun FloatingChannelBar(
 private fun SheetContent(
     sheet: ActiveSheetSnapshot,
     customEmojis: List<CustomEmojiModel>,
+    isInThread: Boolean,
     pickedAvatarPath: String?,
     onPickAvatar: () -> Unit,
     onClearPickedAvatar: () -> Unit,
@@ -675,6 +703,7 @@ private fun SheetContent(
                 MessageDetailSheetContent(
                     payload = payload,
                     customEmojis = customEmojis,
+                    isInThread = isInThread,
                     onOpenReactionPicker = onOpenReactionPicker,
                     onAction = onAction,
                 )

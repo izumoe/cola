@@ -127,6 +127,17 @@ pub enum HostEvent {
         owner_did: String,
         pack_rkey: String,
     },
+    ThreadSelected {
+        space_id: String,
+        thread_id: String,
+    },
+    CloseThread,
+    CreateThread {
+        channel_id: String,
+        name: String,
+        #[serde(default)]
+        anchor_message_id: Option<String>,
+    },
 }
 
 /// Actions dispatched from a native modal sheet back into Rust state.
@@ -139,6 +150,8 @@ pub enum SheetAction {
     CopyMessageText { message_id: String },
     CopyMessageLink { message_id: String },
     ToggleReaction { message_id: String, emoji: String },
+    OpenThread { thread_id: String },
+    CreateThreadFromMessage { message_id: String, name: String },
     ToggleFollowEmojiPack { pack_uri: String },
     InsertEmojiIntoComposer { shortcode: String },
     OpenExternalUrl { url: String },
@@ -215,6 +228,8 @@ pub enum SheetPayload {
         timestamp: String,
         body: String,
         thread_reply_count: u32,
+        #[serde(default)]
+        thread_id: Option<String>,
         reactions: Vec<ReactionModel>,
         bridged_source: Option<String>,
         #[serde(default)]
@@ -439,6 +454,28 @@ pub struct ChannelSummaryModel {
     pub category_order: i32,
     #[serde(default)]
     pub position: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummaryModel {
+    pub id: String,
+    pub channel_id: String,
+    pub space_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub anchor_message_id: Option<String>,
+    #[serde(default)]
+    pub message_count: u32,
+    #[serde(default)]
+    pub is_closed: bool,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default = "default_true")]
+    pub can_post: bool,
+    #[serde(default)]
+    pub following: bool,
+    #[serde(default)]
+    pub has_unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -760,6 +797,10 @@ pub struct FeedItemModel {
     #[serde(default)]
     pub attachments: Vec<AttachmentCardModel>,
     pub thread_reply_count: u32,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub thread_name: Option<String>,
     pub bridged_label: Option<String>,
     pub is_mine: bool,
     #[serde(default)]
@@ -782,6 +823,14 @@ pub struct ViewSnapshot {
     pub auth: AuthSnapshot,
     pub spaces: Vec<SpaceSummaryModel>,
     pub channels: Vec<ChannelSummaryModel>,
+    #[serde(default)]
+    pub threads: Vec<ThreadSummaryModel>,
+    #[serde(default)]
+    pub active_thread: Option<ThreadSummaryModel>,
+    #[serde(default)]
+    pub active_parent_channel_id: Option<String>,
+    #[serde(default)]
+    pub active_parent_channel_name: Option<String>,
     #[serde(default)]
     pub members: Vec<MemberSummaryModel>,
     #[serde(default)]
@@ -953,6 +1002,29 @@ mod tests {
                 owner_did: "did:plc:h".into(),
                 pack_rkey: "3n5".into(),
             },
+            HostEvent::ThreadSelected {
+                space_id: "space-atmosphere".into(),
+                thread_id: "thread-1".into(),
+            },
+            HostEvent::CloseThread,
+            HostEvent::CreateThread {
+                channel_id: "chan-general".into(),
+                name: "Side topic".into(),
+                anchor_message_id: Some("tid-1".into()),
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::OpenThread {
+                    thread_id: "thread-1".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::CreateThreadFromMessage {
+                    message_id: "tid-1".into(),
+                    name: "Side topic".into(),
+                },
+            },
             HostEvent::ReplyCleared,
         ];
 
@@ -1059,6 +1131,22 @@ mod tests {
                     icon_local_path: None,
                     emojis: vec![sample_emoji.clone()],
                 }],
+                threads: vec![ThreadSummaryModel {
+                    id: "thread-1".into(),
+                    channel_id: "chan-1".into(),
+                    space_id: "space-1".into(),
+                    name: "Topic".into(),
+                    anchor_message_id: Some("m1".into()),
+                    message_count: 2,
+                    is_closed: false,
+                    is_locked: false,
+                    can_post: true,
+                    following: true,
+                    has_unread: false,
+                }],
+                active_thread: None,
+                active_parent_channel_id: None,
+                active_parent_channel_name: None,
                 active_space_id: "space-1".into(),
                 active_channel_id: "chan-1".into(),
                 space_name: "ATmosphere".into(),
@@ -1179,6 +1267,8 @@ mod tests {
                     attachment: None,
                     attachments: Vec::new(),
                     thread_reply_count: 0,
+                    thread_id: Some("thread-1".into()),
+                    thread_name: Some("Topic".into()),
                     bridged_label: None,
                     is_mine: false,
                     edited: true,

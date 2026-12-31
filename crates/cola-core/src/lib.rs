@@ -39,7 +39,7 @@ pub use models::{
     Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, Channel, ChannelKind,
     CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile, Message,
     MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space, StatusUpdateInput,
-    TextFacet,
+    TextFacet, ThreadAnchor, ThreadSummary,
 };
 pub use oauth::{
     begin_oauth, complete_oauth, native_client_id_for_appview, refresh_oauth_session,
@@ -1515,5 +1515,120 @@ mod tests {
             && p == "/xrpc/social.colibri.beta.community.join"
             && b.contains(r#""community":"did:plc:sp1""#)
             && b.contains(r#""invitation":"abc123""#)));
+    }
+
+    #[test]
+    fn thread_endpoints_parse_list_get_and_create() {
+        let log = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let log_srv = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, body| {
+            log_srv
+                .lock()
+                .unwrap()
+                .push((method.to_string(), path.to_string(), body.to_string()));
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.thread.listThreads") => (
+                    200,
+                    vec![],
+                    r#"{"threads":[{"space":"at:space/did:plc:sp1/th-1","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"Anchored","anchor":{"space":"at:space/did:plc:sp1/ch-1","did":"did:plc:author","rkey":"tid-1","cid":"bafy1"},"createdBy":"did:plc:author","createdAt":"2026-12-30T10:00:00Z","lastActivityAt":"2026-12-30T11:00:00Z","messageCount":4,"participants":[],"private":true,"viewer":{"canRead":true,"canPost":true,"canManage":false,"canEdit":false,"canClose":false,"canDelete":false,"canLock":false,"following":true,"muted":false,"hasUnread":true,"unreadMentions":0}},{"space":"at:space/did:plc:sp1/th-2","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"Standalone","createdBy":"did:plc:author","createdAt":"2026-12-30T09:00:00Z","lastActivityAt":"2026-12-30T09:30:00Z","messageCount":1,"participants":[],"closedAt":"2026-12-30T09:45:00Z","locked":true,"viewer":{"canRead":true,"canPost":false,"canManage":false,"canEdit":false,"canClose":false,"canDelete":false,"canLock":false,"following":false,"muted":false,"hasUnread":false,"unreadMentions":0}}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.thread.getThread") => (
+                    200,
+                    vec![],
+                    r#"{"thread":{"space":"at:space/did:plc:sp1/th-1","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"Anchored","createdBy":"did:plc:author","createdAt":"2026-12-30T10:00:00Z","lastActivityAt":"2026-12-30T11:00:00Z","messageCount":4,"participants":[],"viewer":{"canRead":true,"canPost":true,"canManage":false,"canEdit":false,"canClose":false,"canDelete":false,"canLock":false,"following":true,"muted":false,"hasUnread":false,"unreadMentions":0}}}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.thread.create") => (
+                    200,
+                    vec![],
+                    r#"{"thread":{"space":"at:space/did:plc:sp1/th-new","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"New Thread","anchor":{"space":"at:space/did:plc:sp1/ch-1","did":"did:plc:me","rkey":"tid-9"},"createdBy":"did:plc:me","createdAt":"2026-12-30T12:00:00Z","lastActivityAt":"2026-12-30T12:00:00Z","messageCount":0,"participants":[],"viewer":{"canRead":true,"canPost":true,"canManage":true,"canEdit":true,"canClose":true,"canDelete":true,"canLock":true,"following":true,"muted":false,"hasUnread":false,"unreadMentions":0}}}"#.into(),
+                ),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+
+        let threads = client
+            .list_threads("did:plc:sp1", "did:web:api.colibri.social", None, 100)
+            .unwrap();
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads[0].id, "at:space/did:plc:sp1/th-1");
+        assert!(threads[0].is_private);
+        assert!(!threads[0].is_closed);
+        assert!(!threads[0].is_locked);
+        assert!(threads[0].can_post);
+        assert!(threads[0].following);
+        assert!(threads[0].has_unread);
+        assert_eq!(
+            threads[0].anchor,
+            Some(ThreadAnchor {
+                space: "at:space/did:plc:sp1/ch-1".into(),
+                did: "did:plc:author".into(),
+                rkey: "tid-1".into(),
+                cid: Some("bafy1".into()),
+            })
+        );
+        assert_eq!(threads[1].anchor, None);
+        assert!(threads[1].is_closed);
+        assert!(threads[1].is_locked);
+        assert!(!threads[1].can_post);
+
+        let fetched = client
+            .get_thread("at:space/did:plc:sp1/th-1", "did:web:api.colibri.social")
+            .unwrap();
+        assert_eq!(fetched.id, "at:space/did:plc:sp1/th-1");
+        assert_eq!(fetched.message_count, 4);
+
+        let anchor = ThreadAnchor {
+            space: "at:space/did:plc:sp1/ch-1".into(),
+            did: "did:plc:me".into(),
+            rkey: "tid-9".into(),
+            cid: None,
+        };
+        let created = client
+            .create_thread(
+                "did:plc:sp1",
+                "did:web:api.colibri.social",
+                "at:space/did:plc:sp1/ch-1",
+                "New Thread",
+                Some(&anchor),
+            )
+            .unwrap();
+        assert_eq!(created.id, "at:space/did:plc:sp1/th-new");
+        assert_eq!(created.name, "New Thread");
+        assert_eq!(created.anchor.as_ref().map(|a| a.rkey.as_str()), Some("tid-9"));
+
+        drop(client);
+        drop(join);
+
+        let calls = log.lock().unwrap();
+        assert!(calls.iter().any(|(m, p, _)| m == "GET"
+            && p == "/xrpc/social.colibri.beta.thread.listThreads?community=did%3Aplc%3Asp1&limit=100"));
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.thread.create"
+            && b.contains(r#""name":"New Thread""#)
+            && b.contains(r#""rkey":"tid-9""#)));
     }
 }

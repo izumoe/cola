@@ -117,6 +117,7 @@ struct NavigationShell: View {
                     SheetDetailView(
                         sheet: sheet,
                         customEmojis: snapshot.customEmojis,
+                        isInThread: snapshot.activeThread != nil,
                         onOpenReactionPicker: { msgId in
                             reactionPickerTarget = IosReactionPickerTarget(sheetId: sheet.id, messageId: msgId)
                         },
@@ -130,8 +131,9 @@ struct NavigationShell: View {
                     )
                     .presentationDetents(
                         {
-                            if case let .messageDetail(_, _, _, _, _, _, _, _, _, _, isMine, _) = sheet.payload {
-                                return [.height(isMine ? 394 : 294)]
+                            if case let .messageDetail(_, _, _, _, _, _, _, _, threadId, _, _, isMine, _) = sheet.payload {
+                                let hasThreadRow = threadId != nil || snapshot.activeThread == nil
+                                return [.height((isMine ? 394 : 294) + (hasThreadRow ? 50 : 0))]
                             }
                             return sheet.detent == .large ? [.large] : [.medium, .large]
                         }()
@@ -185,6 +187,10 @@ struct NavigationShell: View {
                     onReorderSpaces: { bridge.dispatch(.reorderSpaces(spaceIds: $0)) },
                     onSelectChannel: { spaceId, channelId in
                         bridge.dispatch(.channelSelected(spaceId: spaceId, channelId: channelId))
+                        setDrawer(open: false)
+                    },
+                    onSelectThread: { spaceId, threadId in
+                        bridge.dispatch(.threadSelected(spaceId: spaceId, threadId: threadId))
                         setDrawer(open: false)
                     }
                 )
@@ -680,7 +686,11 @@ struct NavigationShell: View {
 
     @ViewBuilder
     private func floatingTopBar(snapshot: ViewSnapshot) -> some View {
+        let isInThread = snapshot.activeThread != nil
         let subtitle: String = {
+            if isInThread {
+                return "#\(snapshot.activeParentChannelName ?? "channel") · \(snapshot.spaceName)"
+            }
             if showChannelTopics,
                let topic = snapshot.channels.first(where: { $0.id == snapshot.activeChannelId })?.topic,
                !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -690,19 +700,31 @@ struct NavigationShell: View {
         }()
 
         HStack(spacing: 10) {
-            Button { setDrawer(open: !drawerOpen) } label: {
-                PhosphorIcon(name: "ic_phosphor_list", size: 18)
-                    .foregroundStyle(.primary)
-                    .padding(6)
+            if isInThread {
+                Button { bridge.dispatch(.closeThread) } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(6)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button { setDrawer(open: !drawerOpen) } label: {
+                    PhosphorIcon(name: "ic_phosphor_list", size: 18)
+                        .foregroundStyle(.primary)
+                        .padding(6)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             Button { bridge.dispatch(.openChannelInfoSheet) } label: {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(snapshot.connectionStatus == .connected ? Color.green : Color.orange)
                         .frame(width: 8, height: 8)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("#\(snapshot.channelName)").font(.cola(.subheadline, weight: .semibold))
+                        Text(isInThread ? snapshot.channelName : "#\(snapshot.channelName)")
+                            .font(.cola(.subheadline, weight: .semibold))
+                            .lineLimit(1)
                         Text(subtitle)
                             .font(.cola(.caption2))
                             .foregroundStyle(.secondary)
@@ -733,6 +755,7 @@ struct NavigationShell: View {
 private struct SheetDetailView: View {
     let sheet: ActiveSheetSnapshot
     var customEmojis: [CustomEmojiModel] = []
+    var isInThread: Bool = false
     var onOpenReactionPicker: (String) -> Void = { _ in }
     let onEvent: (HostEvent) -> Void
     let onAction: (SheetAction) -> Void
@@ -741,7 +764,7 @@ private struct SheetDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             switch sheet.payload {
-            case let .messageDetail(messageId, authorName, authorHandle, authorAvatarUrl, authorAvatarLocalPath, timestamp, body, _, reactions, bridgedSource, isMine, edited):
+            case let .messageDetail(messageId, authorName, authorHandle, authorAvatarUrl, authorAvatarLocalPath, timestamp, body, threadReplyCount, threadId, reactions, bridgedSource, isMine, edited):
                 MessageDetailSheetView(
                     messageId: messageId,
                     authorName: authorName,
@@ -755,6 +778,9 @@ private struct SheetDetailView: View {
                     bridgedSource: bridgedSource,
                     isMine: isMine,
                     edited: edited,
+                    threadId: threadId,
+                    threadReplyCount: threadReplyCount,
+                    isInThread: isInThread,
                     onOpenReactionPicker: { onOpenReactionPicker(messageId) },
                     onAction: onAction
                 )

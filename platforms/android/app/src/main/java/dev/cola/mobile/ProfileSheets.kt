@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -102,9 +103,53 @@ private fun isLightColor(color: Color): Boolean {
 fun MessageDetailSheetContent(
     payload: SheetPayload.MessageDetail,
     customEmojis: List<CustomEmojiModel> = emptyList(),
+    isInThread: Boolean = false,
     onOpenReactionPicker: (String) -> Unit = {},
     onAction: (SheetAction) -> Unit,
 ) {
+    var showCreateThreadDialog by remember(payload.messageId) { mutableStateOf(false) }
+    var threadNameDraft by remember(payload.messageId) {
+        mutableStateOf(
+            payload.body.trim().replace(Regex("\\s+"), " ").take(48),
+        )
+    }
+
+    if (showCreateThreadDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateThreadDialog = false },
+            title = { Text("Start Thread") },
+            text = {
+                OutlinedTextField(
+                    value = threadNameDraft,
+                    onValueChange = { threadNameDraft = it.take(128) },
+                    label = { Text("Thread name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCreateThreadDialog = false
+                        onAction(
+                            SheetAction.CreateThreadFromMessage(
+                                messageId = payload.messageId,
+                                name = threadNameDraft.trim(),
+                            ),
+                        )
+                    },
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateThreadDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -405,6 +450,25 @@ fun MessageDetailSheetContent(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Copy")
+            }
+        }
+
+        if (payload.threadId != null) {
+            OutlinedButton(
+                onClick = {
+                    onAction(SheetAction.OpenThread(threadId = payload.threadId))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val countSuffix = if (payload.threadReplyCount > 0) " (${payload.threadReplyCount})" else ""
+                Text("Open thread$countSuffix")
+            }
+        } else if (!isInThread) {
+            OutlinedButton(
+                onClick = { showCreateThreadDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Start thread")
             }
         }
 

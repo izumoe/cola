@@ -2723,7 +2723,7 @@ impl ColaFeedView {
             content = content.child(link_card);
         }
 
-        if !item.reactions.is_empty() || item.thread_reply_count > 0 {
+        if !item.reactions.is_empty() || item.thread_id.is_some() || item.thread_reply_count > 0 {
             let mut footer = div()
                 .mt(px(4.0))
                 .flex()
@@ -2809,22 +2809,44 @@ impl ColaFeedView {
                 footer = footer.child(chip);
             }
 
-            if item.thread_reply_count > 0 {
-                let thread_label = if item.thread_reply_count == 1 {
-                    "1 reply".to_string()
-                } else {
-                    format!("{} replies", item.thread_reply_count)
+            if item.thread_id.is_some() || item.thread_reply_count > 0 {
+                let count_label = match item.thread_reply_count {
+                    0 => None,
+                    1 => Some("1 reply".to_string()),
+                    n => Some(format!("{n} replies")),
                 };
-                footer = footer.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(8.0))
-                        .bg(palette.accent_soft)
-                        .text_size(px(11.5))
-                        .text_color(palette.accent)
-                        .child(SharedString::from(thread_label)),
-                );
+                let thread_label = match (
+                    item.thread_name.as_deref().filter(|s| !s.is_empty()),
+                    count_label,
+                ) {
+                    (Some(name), Some(cnt)) => format!("{name} · {cnt}"),
+                    (Some(name), None) => name.to_string(),
+                    (None, Some(cnt)) => cnt,
+                    (None, None) => "Thread".to_string(),
+                };
+                let mut pill = div()
+                    .id(SharedString::from(format!("thread-{}", item.id)))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(8.0))
+                    .bg(palette.accent_soft)
+                    .text_size(px(11.5))
+                    .text_color(palette.accent)
+                    .child(SharedString::from(thread_label));
+                if let Some(thread_id) = item.thread_id.clone() {
+                    let store_for_thread = Arc::clone(&self.store);
+                    let view_for_thread = view_entity.clone();
+                    pill = pill.on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                        cx.stop_propagation();
+                        view_for_thread.update(cx, |view, cx| {
+                            view.clear_pressed_message(cx);
+                        });
+                        store_for_thread.dispatch_canvas_intent(CanvasIntent::OpenThread {
+                            thread_id: thread_id.clone(),
+                        });
+                    });
+                }
+                footer = footer.child(pill);
             }
 
             content = content.child(footer);

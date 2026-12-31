@@ -78,8 +78,14 @@ struct MessageDetailSheetView: View {
     let bridgedSource: String?
     let isMine: Bool
     let edited: Bool
+    var threadId: String? = nil
+    var threadReplyCount: Int = 0
+    var isInThread: Bool = false
     var onOpenReactionPicker: () -> Void = {}
     let onAction: (SheetAction) -> Void
+
+    @State private var showCreateThreadAlert = false
+    @State private var threadNameDraft = ""
 
     private var collapsedPreview: String {
         previewText
@@ -203,6 +209,19 @@ struct MessageDetailSheetView: View {
                 actionRow(title: "Reply") {
                     onAction(.replyToMessage(messageId: messageId))
                 }
+                if let threadId {
+                    Divider().opacity(0.35)
+                    let title = threadReplyCount > 0 ? "Open thread (\(threadReplyCount))" : "Open thread"
+                    actionRow(title: title) {
+                        onAction(.openThread(threadId: threadId))
+                    }
+                } else if !isInThread {
+                    Divider().opacity(0.35)
+                    actionRow(title: "Start thread") {
+                        threadNameDraft = String(collapsedPreview.prefix(48))
+                        showCreateThreadAlert = true
+                    }
+                }
                 Divider().opacity(0.35)
                 actionRow(title: "Copy text") {
                     onAction(.copyMessageText(messageId: messageId))
@@ -227,6 +246,18 @@ struct MessageDetailSheetView: View {
                     .fill(Color.primary.opacity(0.07))
             )
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .alert("Start Thread", isPresented: $showCreateThreadAlert) {
+            TextField("Thread name", text: $threadNameDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                onAction(
+                    .createThreadFromMessage(
+                        messageId: messageId,
+                        name: threadNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                )
+            }
         }
     }
 

@@ -46,6 +46,7 @@ fun SpaceChannelDrawer(
     snapshot: ViewSnapshot,
     onSelectSpace: (String) -> Unit,
     onSelectChannel: (String, String) -> Unit,
+    onSelectThread: (String, String) -> Unit = { _, _ -> },
     onOpenAccount: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -184,6 +185,19 @@ fun SpaceChannelDrawer(
                                 mutedText = mutedText,
                                 onClick = { onSelectChannel(ch.spaceId, ch.id) },
                             )
+                            val channelThreads = snapshot.threads.filter { it.channelId == ch.id }
+                            channelThreads.forEach { thread ->
+                                val threadSelected = thread.id == snapshot.activeChannelId
+                                ThreadRow(
+                                    name = thread.name,
+                                    messageCount = thread.messageCount,
+                                    selected = threadSelected,
+                                    activeRowBg = activeRowBg,
+                                    primaryText = primaryText,
+                                    mutedText = mutedText,
+                                    onClick = { onSelectThread(thread.spaceId, thread.id) },
+                                )
+                            }
                         }
                     }
 
@@ -319,5 +333,53 @@ private fun ChannelRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun ThreadRow(
+    name: String,
+    messageCount: Int,
+    selected: Boolean,
+    activeRowBg: Color,
+    primaryText: Color,
+    mutedText: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, top = 1.dp, bottom = 1.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) activeRowBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(14.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(if (selected) MaterialTheme.colorScheme.primary else mutedText.copy(alpha = 0.35f)),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = name,
+            color = if (selected) primaryText else mutedText,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (messageCount > 0) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = messageCount.toString(),
+                color = mutedText,
+                fontSize = 11.sp,
+            )
+        }
     }
 }

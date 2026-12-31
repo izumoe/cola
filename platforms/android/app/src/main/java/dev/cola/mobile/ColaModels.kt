@@ -185,6 +185,25 @@ sealed class HostEvent {
         @SerialName("owner_did") val ownerDid: String,
         @SerialName("pack_rkey") val packRkey: String,
     ) : HostEvent()
+
+    @Serializable
+    @SerialName("thread_selected")
+    data class ThreadSelected(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("thread_id") val threadId: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("close_thread")
+    data object CloseThread : HostEvent()
+
+    @Serializable
+    @SerialName("create_thread")
+    data class CreateThread(
+        @SerialName("channel_id") val channelId: String,
+        val name: String,
+        @SerialName("anchor_message_id") val anchorMessageId: String? = null,
+    ) : HostEvent()
 }
 
 @Serializable
@@ -214,6 +233,17 @@ sealed class SheetAction {
     data class ToggleReaction(
         @SerialName("message_id") val messageId: String,
         val emoji: String,
+    ) : SheetAction()
+
+    @Serializable
+    @SerialName("open_thread")
+    data class OpenThread(@SerialName("thread_id") val threadId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("create_thread_from_message")
+    data class CreateThreadFromMessage(
+        @SerialName("message_id") val messageId: String,
+        val name: String,
     ) : SheetAction()
 
     @Serializable
@@ -340,6 +370,7 @@ sealed class SheetPayload {
         val timestamp: String,
         val body: String,
         @SerialName("thread_reply_count") val threadReplyCount: Int,
+        @SerialName("thread_id") val threadId: String? = null,
         val reactions: List<ReactionModel> = emptyList(),
         @SerialName("bridged_source") val bridgedSource: String? = null,
         @SerialName("is_mine") val isMine: Boolean = false,
@@ -499,6 +530,21 @@ data class ChannelSummaryModel(
     @SerialName("category_name") val categoryName: String? = null,
     @SerialName("category_order") val categoryOrder: Int = 0,
     val position: Int = 0,
+)
+
+@Serializable
+data class ThreadSummaryModel(
+    val id: String,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("space_id") val spaceId: String,
+    val name: String,
+    @SerialName("anchor_message_id") val anchorMessageId: String? = null,
+    @SerialName("message_count") val messageCount: Int = 0,
+    @SerialName("is_closed") val isClosed: Boolean = false,
+    @SerialName("is_locked") val isLocked: Boolean = false,
+    @SerialName("can_post") val canPost: Boolean = true,
+    val following: Boolean = false,
+    @SerialName("has_unread") val hasUnread: Boolean = false,
 )
 
 @Serializable
@@ -762,6 +808,8 @@ data class FeedItemModel(
     val reactions: List<ReactionModel> = emptyList(),
     val attachment: AttachmentCardModel? = null,
     @SerialName("thread_reply_count") val threadReplyCount: Int = 0,
+    @SerialName("thread_id") val threadId: String? = null,
+    @SerialName("thread_name") val threadName: String? = null,
     @SerialName("bridged_label") val bridgedLabel: String? = null,
     @SerialName("is_mine") val isMine: Boolean = false,
     val edited: Boolean = false,
@@ -788,6 +836,10 @@ data class ViewSnapshot(
     val auth: AuthSnapshot = AuthSnapshot(),
     val spaces: List<SpaceSummaryModel> = emptyList(),
     val channels: List<ChannelSummaryModel> = emptyList(),
+    val threads: List<ThreadSummaryModel> = emptyList(),
+    @SerialName("active_thread") val activeThread: ThreadSummaryModel? = null,
+    @SerialName("active_parent_channel_id") val activeParentChannelId: String? = null,
+    @SerialName("active_parent_channel_name") val activeParentChannelName: String? = null,
     val members: List<MemberSummaryModel> = emptyList(),
     @SerialName("custom_emojis") val customEmojis: List<CustomEmojiModel> = emptyList(),
     @SerialName("emoji_packs") val emojiPacks: List<EmojiPackModel> = emptyList(),

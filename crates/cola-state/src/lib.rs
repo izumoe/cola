@@ -14,7 +14,8 @@ use cola_core::{
     LocalStore, MediaCache, MemberProfile, Message,
     MessageReplyRef, MockColaClient, PendingAttachment, PendingOAuthFlow, PersistedSession,
     ProfileUpdateInput, SessionState, Space, StatusUpdateInput, StreamEvent, StreamEventParser,
-    TextFacet, WorkspaceCache, DEFAULT_APPVIEW_URL, NATIVE_CALLBACK_SCHEME,
+    TextFacet, ThreadAnchor, ThreadSummary, WorkspaceCache, DEFAULT_APPVIEW_URL,
+    NATIVE_CALLBACK_SCHEME,
 };
 pub use cola_core::{CachedMedia, MediaFormat};
 use cola_ui_models::{
@@ -25,7 +26,7 @@ use cola_ui_models::{
     FeedItemModel,
     HapticKind, HostEvent, MemberSummaryModel, MentionKindModel, ReactionModel, ReplyBannerModel,
     ReplyQuoteModel, RichTextSpanModel, ScreenPoint, SheetAction, SheetDetent, SheetPayload,
-    SpaceSummaryModel, StatusBarStyle, UiAction, ViewSnapshot,
+    SpaceSummaryModel, StatusBarStyle, ThreadSummaryModel, UiAction, ViewSnapshot,
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -93,6 +94,9 @@ pub enum CanvasIntent {
         code: String,
         community: Option<String>,
     },
+    OpenThread {
+        thread_id: String,
+    },
     TapChannelHeader,
     LoadOlderMessages,
     ScrolledNearBottom(bool),
@@ -121,6 +125,7 @@ struct InnerState {
     pending_oauth: Option<PendingOAuthFlow>,
     spaces: Vec<Space>,
     channels_by_space: HashMap<String, Vec<Channel>>,
+    threads_by_space: HashMap<String, Vec<ThreadSummary>>,
     members_by_space: HashMap<String, Vec<MemberProfile>>,
     /// Hydrated Bluemoji metadata keyed by canonical AT-URI.
     emoji_registry: HashMap<String, CustomEmoji>,
@@ -213,6 +218,208 @@ impl InnerState {
             .unwrap_or(&[])
     }
 
+    fn active_thread(&self) -> Option<&ThreadSummary> {
+        self.threads_by_space
+            .get(&self.active_space_id)
+            .and_then(|list| list.iter().find(|t| t.id == self.active_channel_id))
+    }
+
+    fn anchored_thread_for(&self, channel_id: &str, message_id: &str) -> Option<&ThreadSummary> {
+        self.threads_by_space
+            .get(&self.active_space_id)
+            .and_then(|list| {
+                list.iter().find(|t| {
+                    t.anchor
+                        .as_ref()
+                        .is_some_and(|a| a.space == channel_id && a.rkey == message_id)
+                })
+            })
+    }
+
+    fn switch_to_channel(
+        &mut self,
+        space_id: String,
+        channel_id: String,
+        demo_client: &MockColaClient,
+        local_store: &Arc<dyn LocalStore>,
+    ) -> Option<BgJob> {
+        if !self.active_channel_id.is_empty() && !self.messages.is_empty() {
+            let prev_ch = self.active_channel_id.clone();
+            let prev_msgs = self.messages.clone();
+            self.cache_channel_messages(prev_ch, prev_msgs);
+        }
+        self.active_space_id = space_id.clone();
+        self.active_channel_id = channel_id.clone();
+        self.reply_target = None;
+        self.editing_target = None;
+        self.pending_attachments.clear();
+        self.feed_banner = None;
+        if !self.channel_drafts.contains_key(&channel_id) {
+            if let Ok(Some(saved)) = local_store.load_draft(&channel_id) {
+                self.channel_drafts.insert(channel_id.clone(), saved);
+            }
+        }
+        self.draft_revision += 1;
+        if self.auth_status == AuthStatus::Demo {
+            self.messages = demo_client.seed_messages_for_channel(&channel_id);
+            if let Some(cached) = self.messages_by_channel.get(&channel_id).cloned() {
+                if !cached.is_empty() {
+                    self.messages = cached;
+                }
+            }
+            self.scroll_to_bottom_seq += 1;
+            self.pending_actions.push(UiAction::TriggerHaptic {
+                kind: HapticKind::Selection,
+            });
+            self.commit_snapshot();
+            None
+        } else if let Some(space) = self.spaces.iter().find(|s| s.id == space_id).cloned() {
+            let cached_msgs = self
+                .messages_by_channel
+                .get(&channel_id)
+                .cloned()
+                .or_else(|| {
+                    let disk = local_store.load_messages(&channel_id).unwrap_or_default();
+                    if disk.is_empty() {
+                        None
+                    } else {
+                        Some(disk)
+                    }
+                });
+            if let Some(msgs) = cached_msgs {
+                self.cache_channel_messages(channel_id.clone(), msgs.clone());
+                self.messages = msgs;
+                self.is_loading_messages = false;
+                self.scroll_to_bottom_seq += 1;
+            } else {
+                self.is_loading_messages = true;
+                self.messages.clear();
+            }
+            self.pending_actions.push(UiAction::TriggerHaptic {
+                kind: HapticKind::Selection,
+            });
+            self.commit_snapshot();
+            Some(BgJob::LoadChannel { space, channel_id })
+        } else {
+            self.commit_snapshot();
+            None
+        }
+    }
+
+    fn start_create_thread(
+        &mut self,
+        channel_id: String,
+        raw_name: String,
+        anchor_message_id: Option<String>,
+        sheet_to_dismiss: Option<String>,
+        demo_client: &MockColaClient,
+        local_store: &Arc<dyn LocalStore>,
+    ) -> Option<BgJob> {
+        let anchor_msg = anchor_message_id
+            .as_deref()
+            .and_then(|id| self.messages.iter().find(|m| m.id == id))
+            .cloned();
+        let trimmed = raw_name.trim();
+        let name = if !trimmed.is_empty() {
+            trimmed.chars().take(128).collect::<String>()
+        } else if let Some(msg) = &anchor_msg {
+            let derived: String = msg
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(48)
+                .collect();
+            if derived.is_empty() {
+                "New thread".to_string()
+            } else {
+                derived
+            }
+        } else {
+            "New thread".to_string()
+        };
+
+        if let Some(sheet_id) = sheet_to_dismiss {
+            if self.active_sheet.as_ref().is_some_and(|s| s.id == sheet_id) {
+                self.active_sheet = None;
+                self.pending_actions.push(UiAction::DismissSheet { id: sheet_id });
+            }
+        }
+
+        // If anchored to a message that already has a thread, just open it.
+        if let Some(msg_id) = anchor_message_id.as_deref() {
+            if let Some(existing_id) = self
+                .anchored_thread_for(&channel_id, msg_id)
+                .map(|t| t.id.clone())
+            {
+                let space_id = self.active_space_id.clone();
+                return self.switch_to_channel(space_id, existing_id, demo_client, local_store);
+            }
+        }
+
+        let target_channel_id = if self.active_thread().is_some() {
+            self.active_thread()
+                .map(|t| t.channel_id.clone())
+                .unwrap_or(channel_id)
+        } else {
+            channel_id
+        };
+
+        if self.auth_status == AuthStatus::Demo {
+            let space_id = self.active_space_id.clone();
+            let thread_id = format!("thread-demo-{}", cola_core::generate_tid());
+            let anchor = anchor_msg.as_ref().map(|m| ThreadAnchor {
+                space: target_channel_id.clone(),
+                did: m.author_did.clone(),
+                rkey: m.id.clone(),
+                cid: None,
+            });
+            let thread = ThreadSummary {
+                id: thread_id.clone(),
+                channel_id: target_channel_id,
+                space_id: space_id.clone(),
+                name,
+                anchor,
+                created_by: self.session.did().to_string(),
+                last_activity_at: utc_now_iso(),
+                message_count: 0,
+                is_private: false,
+                is_closed: false,
+                is_locked: false,
+                can_post: true,
+                following: true,
+                has_unread: false,
+            };
+            self.threads_by_space
+                .entry(space_id.clone())
+                .or_default()
+                .insert(0, thread);
+            self.messages_by_channel.insert(thread_id.clone(), Vec::new());
+            self.switch_to_channel(space_id, thread_id, demo_client, local_store);
+            None
+        } else if let Some(space) = self.active_space().cloned() {
+            let anchor = anchor_msg.as_ref().map(|m| ThreadAnchor {
+                space: target_channel_id.clone(),
+                did: m.author_did.clone(),
+                rkey: m.id.clone(),
+                cid: None,
+            });
+            self.is_loading_messages = true;
+            self.feed_banner = None;
+            self.commit_snapshot();
+            Some(BgJob::CreateThread {
+                space,
+                channel_id: target_channel_id,
+                name,
+                anchor,
+            })
+        } else {
+            self.commit_snapshot();
+            None
+        }
+    }
+
     fn recompute_insets(&mut self) {
         self.insets.top = (self.insets.safe_top + self.insets.top_chrome_height).max(0.0);
         self.insets.bottom = (self.insets.safe_bottom.max(self.insets.keyboard_height)
@@ -223,18 +430,46 @@ impl InnerState {
     fn build_snapshot(&self) -> Arc<ViewSnapshot> {
         let active_space = self.active_space();
         let active_channel = self.active_channel();
+        let active_thread_ref = self.active_thread();
+        let parent_channel = active_thread_ref.and_then(|t| {
+            self.channels_by_space
+                .get(&self.active_space_id)
+                .and_then(|list| list.iter().find(|c| c.id == t.channel_id))
+        });
         let space_name = active_space
             .map(|s| s.name.clone())
             .unwrap_or_else(|| "Colibri".to_string());
-        let channel_name = active_channel
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| "welcome".to_string());
-        let channel_topic = active_channel
-            .map(|c| c.topic.clone())
+        let channel_name = if let Some(t) = active_thread_ref {
+            t.name.clone()
+        } else {
+            active_channel
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| "welcome".to_string())
+        };
+        let channel_topic = if active_thread_ref.is_some() {
+            parent_channel
+                .map(|c| format!("Thread in #{}", c.name))
+                .unwrap_or_else(|| "Thread".to_string())
+        } else {
+            active_channel
+                .map(|c| c.topic.clone())
+                .unwrap_or_default()
+        };
+        let can_post = if let Some(t) = active_thread_ref {
+            t.can_post && !t.is_closed && !t.is_locked
+        } else {
+            active_channel
+                .map(|c| c.can_post && c.kind == ChannelKind::Text)
+                .unwrap_or(false)
+        };
+        let threads: Vec<ThreadSummaryModel> = self
+            .threads_by_space
+            .get(&self.active_space_id)
+            .map(|list| list.iter().map(thread_to_model).collect())
             .unwrap_or_default();
-        let can_post = active_channel
-            .map(|c| c.can_post && c.kind == ChannelKind::Text)
-            .unwrap_or(false);
+        let active_thread = active_thread_ref.map(thread_to_model);
+        let active_parent_channel_id = active_thread_ref.map(|t| t.channel_id.clone());
+        let active_parent_channel_name = parent_channel.map(|c| c.name.clone());
 
         let spaces = self
             .spaces
@@ -309,6 +544,23 @@ impl InnerState {
             })
             .collect();
 
+        let anchored_by_rkey: HashMap<&str, &ThreadSummary> = self
+            .threads_by_space
+            .get(&self.active_space_id)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|t| {
+                        let a = t.anchor.as_ref()?;
+                        if a.space == self.active_channel_id {
+                            Some((a.rkey.as_str(), t))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let mut items = Vec::with_capacity(self.messages.len());
         let mut prev_msg: Option<&Message> = None;
         for msg in &self.messages {
@@ -324,10 +576,12 @@ impl InnerState {
                         && msg.bridged_from.is_none()
                         && prev.bridged_from.is_none()
                 });
+            let anchored_thread = anchored_by_rkey.get(msg.id.as_str()).copied();
             items.push(message_to_item_model(
                 msg,
                 grouped_with_prev,
                 separator_label,
+                anchored_thread,
                 &self.media_cache,
                 &self.emoji_registry,
             ));
@@ -373,6 +627,16 @@ impl InnerState {
 
         let placeholder = if editing.is_some() {
             "Edit message…".to_string()
+        } else if let Some(t) = active_thread_ref {
+            if t.is_closed {
+                "Thread is closed".to_string()
+            } else if t.is_locked {
+                "Thread is locked".to_string()
+            } else if can_post {
+                format!("Message {}", t.name)
+            } else {
+                format!("Read-only in {}", t.name)
+            }
         } else if can_post {
             format!("Message #{channel_name}")
         } else if active_channel.is_some_and(|c| c.kind == ChannelKind::Voice) {
@@ -431,6 +695,10 @@ impl InnerState {
             auth,
             spaces,
             channels,
+            threads,
+            active_thread,
+            active_parent_channel_id,
+            active_parent_channel_name,
             members,
             custom_emojis,
             emoji_packs,
@@ -821,9 +1089,11 @@ impl InnerState {
     fn load_demo_workspace(&mut self, client: &MockColaClient) {
         let spaces = client.seed_spaces();
         let mut channels_by_space = HashMap::new();
+        let mut threads_by_space = HashMap::new();
         let mut members_by_space = HashMap::new();
         for s in &spaces {
             channels_by_space.insert(s.id.clone(), client.seed_channels_for_space(&s.id));
+            threads_by_space.insert(s.id.clone(), client.seed_threads_for_space(&s.id));
             members_by_space.insert(s.id.clone(), client.seed_members_for_space(&s.id));
         }
         let active_space_id = spaces[0].id.clone();
@@ -869,6 +1139,7 @@ impl InnerState {
         self.pds_url = None;
         self.spaces = spaces;
         self.channels_by_space = channels_by_space;
+        self.threads_by_space = threads_by_space;
         self.members_by_space = members_by_space;
         self.active_space_id = active_space_id;
         self.active_channel_id = active_channel_id;
@@ -898,6 +1169,7 @@ impl InnerState {
         self.pending_oauth = None;
         self.spaces.clear();
         self.channels_by_space.clear();
+        self.threads_by_space.clear();
         self.members_by_space.clear();
         self.emoji_registry.clear();
         self.library_emoji_uris.clear();
@@ -943,6 +1215,8 @@ impl InnerState {
         {
             if open_id == message_id {
                 if let Some(msg) = self.messages.iter().find(|m| m.id == message_id) {
+                    let anchored_thread =
+                        self.anchored_thread_for(&self.active_channel_id, message_id);
                     let id = active.id.clone();
                     let detent = active.detent;
                     self.active_sheet = Some(ActiveSheetSnapshot {
@@ -950,6 +1224,7 @@ impl InnerState {
                         detent,
                         payload: message_to_detail_payload(
                             msg,
+                            anchored_thread,
                             &self.media_cache,
                             &self.emoji_registry,
                         ),
@@ -1110,9 +1385,17 @@ impl InnerState {
         let Some(msg) = self.messages.iter().find(|m| m.id == message_id) else {
             return false;
         };
+        let anchored_thread = self
+            .anchored_thread_for(&self.active_channel_id, message_id)
+            .cloned();
         self.sheet_seq += 1;
         let id = format!("sheet-msg-{}", self.sheet_seq);
-        let payload = message_to_detail_payload(msg, &self.media_cache, &self.emoji_registry);
+        let payload = message_to_detail_payload(
+            msg,
+            anchored_thread.as_ref(),
+            &self.media_cache,
+            &self.emoji_registry,
+        );
         let detent = if msg.text.chars().count() > 280 {
             SheetDetent::Large
         } else {
@@ -1528,6 +1811,7 @@ impl ColaStore {
             pending_oauth: None,
             spaces: Vec::new(),
             channels_by_space: HashMap::new(),
+            threads_by_space: HashMap::new(),
             members_by_space: HashMap::new(),
             emoji_registry: HashMap::new(),
             library_emoji_uris: Vec::new(),
@@ -1579,6 +1863,10 @@ impl ColaStore {
                 auth: AuthSnapshot::default(),
                 spaces: Vec::new(),
                 channels: Vec::new(),
+                threads: Vec::new(),
+                active_thread: None,
+                active_parent_channel_id: None,
+                active_parent_channel_name: None,
                 members: Vec::new(),
                 custom_emojis: Vec::new(),
                 emoji_packs: Vec::new(),
@@ -2127,65 +2415,54 @@ impl ColaStore {
                     space_id,
                     channel_id,
                 } => {
-                    if !state.active_channel_id.is_empty() && !state.messages.is_empty() {
-                        let prev_ch = state.active_channel_id.clone();
-                        let prev_msgs = state.messages.clone();
-                        state.cache_channel_messages(prev_ch, prev_msgs);
-                    }
-                    state.active_space_id = space_id.clone();
-                    state.active_channel_id = channel_id.clone();
-                    state.reply_target = None;
-                    state.editing_target = None;
-                    state.pending_attachments.clear();
-                    state.feed_banner = None;
-                    if !state.channel_drafts.contains_key(&channel_id) {
-                        if let Ok(Some(saved)) = self.local_store.load_draft(&channel_id) {
-                            state.channel_drafts.insert(channel_id.clone(), saved);
-                        }
-                    }
-                    state.draft_revision += 1;
-                    if state.auth_status == AuthStatus::Demo {
-                        state.messages = self.demo_client.seed_messages_for_channel(&channel_id);
-                        state.scroll_to_bottom_seq += 1;
-                        state.pending_actions.push(UiAction::TriggerHaptic {
-                            kind: HapticKind::Selection,
-                        });
-                        state.commit_snapshot();
-                        notify_gpui = true;
-                    } else if let Some(space) =
-                        state.spaces.iter().find(|s| s.id == space_id).cloned()
+                    bg_job = state.switch_to_channel(
+                        space_id,
+                        channel_id,
+                        &self.demo_client,
+                        &self.local_store,
+                    );
+                    notify_gpui = true;
+                }
+                HostEvent::ThreadSelected {
+                    space_id,
+                    thread_id,
+                } => {
+                    bg_job = state.switch_to_channel(
+                        space_id,
+                        thread_id,
+                        &self.demo_client,
+                        &self.local_store,
+                    );
+                    notify_gpui = true;
+                }
+                HostEvent::CloseThread => {
+                    if let Some(parent) = state
+                        .active_thread()
+                        .map(|t| (t.space_id.clone(), t.channel_id.clone()))
                     {
-                        let cached_msgs = state
-                            .messages_by_channel
-                            .get(&channel_id)
-                            .cloned()
-                            .or_else(|| {
-                                let disk = self
-                                    .local_store
-                                    .load_messages(&channel_id)
-                                    .unwrap_or_default();
-                                if disk.is_empty() {
-                                    None
-                                } else {
-                                    Some(disk)
-                                }
-                            });
-                        if let Some(msgs) = cached_msgs {
-                            state.cache_channel_messages(channel_id.clone(), msgs.clone());
-                            state.messages = msgs;
-                            state.is_loading_messages = false;
-                            state.scroll_to_bottom_seq += 1;
-                        } else {
-                            state.is_loading_messages = true;
-                            state.messages.clear();
-                        }
-                        state.pending_actions.push(UiAction::TriggerHaptic {
-                            kind: HapticKind::Selection,
-                        });
-                        state.commit_snapshot();
+                        bg_job = state.switch_to_channel(
+                            parent.0,
+                            parent.1,
+                            &self.demo_client,
+                            &self.local_store,
+                        );
                         notify_gpui = true;
-                        bg_job = Some(BgJob::LoadChannel { space, channel_id });
                     }
+                }
+                HostEvent::CreateThread {
+                    channel_id,
+                    name,
+                    anchor_message_id,
+                } => {
+                    bg_job = state.start_create_thread(
+                        channel_id,
+                        name,
+                        anchor_message_id,
+                        None,
+                        &self.demo_client,
+                        &self.local_store,
+                    );
+                    notify_gpui = true;
                 }
                 HostEvent::RefreshChannel => {
                     if state.auth_status != AuthStatus::Demo {
@@ -2795,6 +3072,32 @@ impl ColaStore {
                     SheetAction::OpenEditProfile => {
                         state.present_edit_profile_sheet();
                         state.commit_snapshot();
+                        notify_gpui = true;
+                    }
+                    SheetAction::OpenThread { thread_id } => {
+                        if state.active_sheet.as_ref().is_some_and(|s| s.id == sheet_id) {
+                            state.active_sheet = None;
+                            state.pending_actions.push(UiAction::DismissSheet { id: sheet_id });
+                        }
+                        let space_id = state.active_space_id.clone();
+                        bg_job = state.switch_to_channel(
+                            space_id,
+                            thread_id,
+                            &self.demo_client,
+                            &self.local_store,
+                        );
+                        notify_gpui = true;
+                    }
+                    SheetAction::CreateThreadFromMessage { message_id, name } => {
+                        let channel_id = state.active_channel_id.clone();
+                        bg_job = state.start_create_thread(
+                            channel_id,
+                            name,
+                            Some(message_id),
+                            Some(sheet_id),
+                            &self.demo_client,
+                            &self.local_store,
+                        );
                         notify_gpui = true;
                     }
                     SheetAction::ToggleReaction { message_id, emoji } => {
@@ -4078,6 +4381,17 @@ impl ColaStore {
                         });
                     }
                 }
+                CanvasIntent::OpenThread { thread_id } => {
+                    let space_id = state.active_space_id.clone();
+                    bg_job = state.switch_to_channel(
+                        space_id,
+                        thread_id,
+                        &self.demo_client,
+                        &self.local_store,
+                    );
+                    notify_gpui = true;
+                    notify_host = true;
+                }
                 CanvasIntent::TapChannelHeader => {
                     state.present_channel_sheet();
                     state.commit_snapshot();
@@ -4256,6 +4570,9 @@ impl ColaStore {
                         fetched_space_packs = catalog.packs;
                     }
                     let channels_res = client.list_channels(&space.id, &space.managing_app);
+                    let fetched_threads = client
+                        .list_threads(&space.id, &space.managing_app, None, 100)
+                        .unwrap_or_default();
                     match channels_res {
                         Ok(channels) => {
                             let first_channel = channels
@@ -4289,6 +4606,9 @@ impl ColaStore {
                                 state
                                     .channels_by_space
                                     .insert(space.id.clone(), channels);
+                                state
+                                    .threads_by_space
+                                    .insert(space.id.clone(), fetched_threads);
                                 if !members.is_empty() {
                                     state.members_by_space.insert(space.id.clone(), members);
                                 }
@@ -4332,6 +4652,70 @@ impl ColaStore {
                                 let mut state = store.inner.lock();
                                 state.is_loading_messages = false;
                                 state.feed_banner = Some(format!("Failed to load channels: {err}"));
+                                state.commit_snapshot();
+                            }
+                            store.wake_both();
+                        }
+                    }
+                });
+            }
+            BgJob::CreateThread {
+                space,
+                channel_id,
+                name,
+                anchor,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    match client.create_thread(
+                        &space.id,
+                        &space.managing_app,
+                        &channel_id,
+                        &name,
+                        anchor.as_ref(),
+                    ) {
+                        Ok(created) => {
+                            let new_id = created.id.clone();
+                            {
+                                let mut state = store.inner.lock();
+                                let entry = state
+                                    .threads_by_space
+                                    .entry(space.id.clone())
+                                    .or_default();
+                                entry.retain(|t| t.id != new_id);
+                                entry.insert(0, created);
+                                if !state.active_channel_id.is_empty() && !state.messages.is_empty()
+                                {
+                                    let prev_ch = state.active_channel_id.clone();
+                                    let prev_msgs = state.messages.clone();
+                                    state.cache_channel_messages(prev_ch, prev_msgs);
+                                }
+                                state.active_space_id = space.id.clone();
+                                state.active_channel_id = new_id.clone();
+                                state.messages.clear();
+                                state.messages_by_channel.insert(new_id.clone(), Vec::new());
+                                state.is_loading_messages = false;
+                                state.feed_banner = None;
+                                state.reply_target = None;
+                                state.editing_target = None;
+                                state.pending_attachments.clear();
+                                state.draft_revision += 1;
+                                state.scroll_to_bottom_seq += 1;
+                                state.pending_actions.push(UiAction::TriggerHaptic {
+                                    kind: HapticKind::Success,
+                                });
+                                state.commit_snapshot();
+                            }
+                            store.wake_both();
+                            Self::restart_live_sync(store, client, space, new_id);
+                        }
+                        Err(err) => {
+                            {
+                                let mut state = store.inner.lock();
+                                state.is_loading_messages = false;
+                                state.feed_banner = Some(format!("Failed to create thread: {err}"));
                                 state.commit_snapshot();
                             }
                             store.wake_both();
@@ -5336,6 +5720,7 @@ impl ColaStore {
                         )
                     };
                     let mut channels_by_space = HashMap::new();
+                    let mut threads_by_space = HashMap::new();
                     let mut members_by_space = HashMap::new();
                     let first_space = spaces
                         .iter()
@@ -5379,6 +5764,11 @@ impl ColaStore {
                             }
                             channels_by_space.insert(sp.id.clone(), channels);
                         }
+                        if let Ok(threads) =
+                            client.list_threads(&sp.id, &sp.managing_app, None, 100)
+                        {
+                            threads_by_space.insert(sp.id.clone(), threads);
+                        }
                     } else {
                         banner = Some(
                             "Signed in! No Colibri Spaces yet on this account. Join a Space on colibri.social or tap your avatar to switch to Demo Space."
@@ -5409,6 +5799,9 @@ impl ColaStore {
                         state.spaces = ordered_spaces;
                         for (k, v) in channels_by_space {
                             state.channels_by_space.insert(k, v);
+                        }
+                        for (k, v) in threads_by_space {
+                            state.threads_by_space.insert(k, v);
                         }
                         for (k, v) in members_by_space {
                             state.members_by_space.insert(k, v);
@@ -5921,6 +6314,12 @@ enum BgJob {
     LoadChannel {
         space: Space,
         channel_id: String,
+    },
+    CreateThread {
+        space: Space,
+        channel_id: String,
+        name: String,
+        anchor: Option<ThreadAnchor>,
     },
     FindMessage {
         space: Space,
@@ -6445,10 +6844,27 @@ fn reaction_to_model(
     }
 }
 
+fn thread_to_model(t: &ThreadSummary) -> ThreadSummaryModel {
+    ThreadSummaryModel {
+        id: t.id.clone(),
+        channel_id: t.channel_id.clone(),
+        space_id: t.space_id.clone(),
+        name: t.name.clone(),
+        anchor_message_id: t.anchor.as_ref().map(|a| a.rkey.clone()),
+        message_count: t.message_count,
+        is_closed: t.is_closed,
+        is_locked: t.is_locked,
+        can_post: t.can_post,
+        following: t.following,
+        has_unread: t.has_unread,
+    }
+}
+
 fn message_to_item_model(
     msg: &Message,
     grouped_with_prev: bool,
     separator_label: Option<String>,
+    anchored_thread: Option<&ThreadSummary>,
     media_cache: &MediaCache,
     emoji_registry: &HashMap<String, CustomEmoji>,
 ) -> FeedItemModel {
@@ -6522,7 +6938,11 @@ fn message_to_item_model(
         reactions,
         attachment,
         attachments,
-        thread_reply_count: msg.thread_reply_count,
+        thread_reply_count: anchored_thread
+            .map(|t| t.message_count.max(msg.thread_reply_count))
+            .unwrap_or(msg.thread_reply_count),
+        thread_id: anchored_thread.map(|t| t.id.clone()),
+        thread_name: anchored_thread.map(|t| t.name.clone()),
         bridged_label,
         is_mine: msg.is_mine,
         edited: msg.updated_at_iso.is_some(),
@@ -6533,6 +6953,7 @@ fn message_to_item_model(
 
 fn message_to_detail_payload(
     msg: &Message,
+    anchored_thread: Option<&ThreadSummary>,
     media_cache: &MediaCache,
     emoji_registry: &HashMap<String, CustomEmoji>,
 ) -> SheetPayload {
@@ -6549,7 +6970,10 @@ fn message_to_detail_payload(
         author_avatar_local_path,
         timestamp: msg.timestamp_label.clone(),
         body: msg.text.clone(),
-        thread_reply_count: msg.thread_reply_count,
+        thread_reply_count: anchored_thread
+            .map(|t| t.message_count.max(msg.thread_reply_count))
+            .unwrap_or(msg.thread_reply_count),
+        thread_id: anchored_thread.map(|t| t.id.clone()),
         reactions: msg
             .reactions
             .iter()
@@ -7434,5 +7858,64 @@ mod tests {
         assert_eq!(spans[1].heading_level, Some(2));
         assert_eq!(spans[2].list_ordered, Some(true));
         assert!(spans[3].time_label.is_some());
+    }
+
+    #[test]
+    fn demo_threads_match_anchor_open_close_and_create() {
+        let store = ColaStore::new_demo();
+        let snap = store.snapshot();
+        assert_eq!(snap.threads.len(), 1);
+        let seeded = &snap.threads[0];
+        assert_eq!(seeded.id, "thread-demo-surface-lifecycle");
+        assert_eq!(seeded.anchor_message_id.as_deref(), Some("tid-seed-0011"));
+
+        let anchored_item = snap.items.iter().find(|i| i.id == "tid-seed-0011").unwrap();
+        assert_eq!(anchored_item.thread_id.as_deref(), Some(seeded.id.as_str()));
+        assert_eq!(anchored_item.thread_name.as_deref(), Some(seeded.name.as_str()));
+        assert_eq!(anchored_item.thread_reply_count, 2);
+
+        // Open thread via canvas intent
+        store.dispatch_canvas_intent(CanvasIntent::OpenThread {
+            thread_id: seeded.id.clone(),
+        });
+        let thread_snap = store.snapshot();
+        assert_eq!(thread_snap.active_channel_id, seeded.id);
+        assert_eq!(thread_snap.channel_name, seeded.name);
+        assert_eq!(
+            thread_snap.active_parent_channel_id.as_deref(),
+            Some("chan-general")
+        );
+        assert_eq!(
+            thread_snap.active_parent_channel_name.as_deref(),
+            Some("general")
+        );
+        assert_eq!(thread_snap.items.len(), 2);
+
+        // Close thread returns to parent channel
+        store.dispatch_host_event(HostEvent::CloseThread);
+        let back_snap = store.snapshot();
+        assert_eq!(back_snap.active_channel_id, "chan-general");
+        assert!(back_snap.active_thread.is_none());
+
+        // Create a new thread from a message sheet
+        store.dispatch_canvas_intent(CanvasIntent::TapMessage {
+            message_id: "tid-seed-0001".into(),
+        });
+        let sheet_id = store.snapshot().active_sheet.as_ref().unwrap().id.clone();
+        store.dispatch_host_event(HostEvent::SheetActionTriggered {
+            sheet_id,
+            action: SheetAction::CreateThreadFromMessage {
+                message_id: "tid-seed-0001".into(),
+                name: "Build kickoff".into(),
+            },
+        });
+        let created_snap = store.snapshot();
+        assert_eq!(created_snap.threads.len(), 2);
+        assert_eq!(created_snap.channel_name, "Build kickoff");
+        assert_eq!(
+            created_snap.active_thread.as_ref().and_then(|t| t.anchor_message_id.as_deref()),
+            Some("tid-seed-0001")
+        );
+        assert!(created_snap.active_sheet.is_none());
     }
 }

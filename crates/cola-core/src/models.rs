@@ -51,6 +51,45 @@ pub struct Channel {
     pub position: i32,
 }
 
+/// Reference to the message a thread was opened from (`social.colibri.beta.defs#spaceRecordRef`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadAnchor {
+    pub space: String,
+    pub did: String,
+    pub rkey: String,
+    #[serde(default)]
+    pub cid: Option<String>,
+}
+
+/// A thread space sitting beside a text channel (`social.colibri.beta.thread.defs#threadView`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    pub id: String,
+    pub channel_id: String,
+    pub space_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub anchor: Option<ThreadAnchor>,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub last_activity_at: String,
+    #[serde(default)]
+    pub message_count: u32,
+    #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
+    pub is_closed: bool,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default = "default_true")]
+    pub can_post: bool,
+    #[serde(default)]
+    pub following: bool,
+    #[serde(default)]
+    pub has_unread: bool,
+}
+
 fn default_true() -> bool {
     true
 }

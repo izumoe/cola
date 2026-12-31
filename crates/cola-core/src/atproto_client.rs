@@ -11,7 +11,7 @@ use crate::models::{
     Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, Channel, ChannelKind,
     CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile, Message,
     MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space, StatusUpdateInput,
-    TextFacet,
+    TextFacet, ThreadAnchor, ThreadSummary,
 };
 use crate::oauth::refresh_oauth_session;
 use crate::richtext::{
@@ -827,6 +827,103 @@ impl ColibriClient {
             messages: items,
             cursor: resp.cursor.filter(|c| !c.trim().is_empty()),
         })
+    }
+
+    pub fn list_threads(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        channel_space: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<ThreadSummary>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let limit_str = limit.clamp(1, 100).to_string();
+        let mut params: Vec<(&str, &str)> =
+            vec![("community", community_did), ("limit", &limit_str)];
+        if let Some(ch) = channel_space.map(str::trim).filter(|c| !c.is_empty()) {
+            params.push(("channel", ch));
+        }
+        let raw = self.xrpc_get(
+            "social.colibri.beta.thread.listThreads",
+            &params,
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Resp {
+            #[serde(default)]
+            threads: Vec<RawThreadView>,
+        }
+        let resp: Resp = serde_json::from_str(&raw)?;
+        Ok(resp.threads.into_iter().map(map_raw_thread).collect())
+    }
+
+    pub fn get_thread(
+        &self,
+        thread_space: &str,
+        managing_app: &str,
+    ) -> Result<ThreadSummary, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let raw = self.xrpc_get(
+            "social.colibri.beta.thread.getThread",
+            &[("thread", thread_space)],
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Resp {
+            thread: RawThreadView,
+        }
+        let resp: Resp = serde_json::from_str(&raw)?;
+        Ok(map_raw_thread(resp.thread))
+    }
+
+    pub fn create_thread(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        channel_space: &str,
+        name: &str,
+        anchor: Option<&ThreadAnchor>,
+    ) -> Result<ThreadSummary, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({
+            "community": community_did,
+            "channel": channel_space,
+            "name": name,
+        });
+        if let Some(anchor) = anchor {
+            let mut anchor_obj = json!({
+                "space": anchor.space,
+                "did": anchor.did,
+                "rkey": anchor.rkey,
+            });
+            if let Some(cid) = anchor.cid.as_deref().filter(|c| !c.is_empty()) {
+                anchor_obj["cid"] = Value::String(cid.to_string());
+            }
+            body["anchor"] = anchor_obj;
+        }
+        let raw = self.xrpc_post(
+            "social.colibri.beta.thread.create",
+            &body,
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Resp {
+            thread: RawThreadView,
+        }
+        let resp: Resp = serde_json::from_str(&raw)?;
+        Ok(map_raw_thread(resp.thread))
     }
 
     pub fn get_polyfill_status(&self) -> Result<String, AtprotoError> {
@@ -2036,6 +2133,77 @@ pub(crate) struct RawBridgedActor {
     pub service: String,
     #[serde(default, rename = "displayName")]
     pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawThreadAnchor {
+    pub space: String,
+    pub did: String,
+    pub rkey: String,
+    #[serde(default)]
+    pub cid: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawThreadViewerState {
+    #[serde(default = "default_true")]
+    pub can_post: bool,
+    #[serde(default)]
+    pub following: bool,
+    #[serde(default)]
+    pub has_unread: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawThreadView {
+    pub space: String,
+    pub channel: String,
+    pub community: String,
+    pub name: String,
+    #[serde(default)]
+    pub anchor: Option<RawThreadAnchor>,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub last_activity_at: String,
+    #[serde(default)]
+    pub message_count: u32,
+    #[serde(rename = "private", default)]
+    pub is_private: Option<bool>,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+    #[serde(default)]
+    pub locked: Option<bool>,
+    #[serde(default)]
+    pub viewer: Option<RawThreadViewerState>,
+}
+
+pub(crate) fn map_raw_thread(raw: RawThreadView) -> ThreadSummary {
+    let viewer = raw.viewer;
+    ThreadSummary {
+        id: raw.space,
+        channel_id: raw.channel,
+        space_id: raw.community,
+        name: raw.name,
+        anchor: raw.anchor.map(|a| ThreadAnchor {
+            space: a.space,
+            did: a.did,
+            rkey: a.rkey,
+            cid: a.cid,
+        }),
+        created_by: raw.created_by,
+        last_activity_at: raw.last_activity_at,
+        message_count: raw.message_count,
+        is_private: raw.is_private.unwrap_or(false),
+        is_closed: raw.closed_at.as_deref().is_some_and(|s| !s.is_empty()),
+        is_locked: raw.locked.unwrap_or(false),
+        can_post: viewer.as_ref().map(|v| v.can_post).unwrap_or(true),
+        following: viewer.as_ref().map(|v| v.following).unwrap_or(false),
+        has_unread: viewer.as_ref().map(|v| v.has_unread).unwrap_or(false),
+    }
 }
 
 #[derive(Debug, Deserialize)]

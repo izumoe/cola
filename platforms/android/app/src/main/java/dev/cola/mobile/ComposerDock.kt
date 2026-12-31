@@ -856,7 +856,7 @@ private fun PendingAttachmentChip(
 
         Surface(
             shape = CircleShape,
-            color = Color(0xFF1E1F22).copy(alpha = 0.88f),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f),
             modifier = Modifier
                 .size(20.dp)
                 .align(Alignment.TopEnd)

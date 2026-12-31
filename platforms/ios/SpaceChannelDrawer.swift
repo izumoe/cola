@@ -95,6 +95,7 @@ struct SpaceChannelDrawer: View {
     let onSelectSpace: (String) -> Void
     var onReorderSpaces: ([String]) -> Void = { _ in }
     let onSelectChannel: (String, String) -> Void
+    var onSelectThread: (String, String) -> Void = { _, _ in }
 
     @AppStorage("cola.compactChannels") private var compactChannels = false
     @State private var collapsedCategories: Set<String> = []
@@ -212,7 +213,9 @@ struct SpaceChannelDrawer: View {
                             let isCollapsed = section.name != nil && collapsedCategories.contains(section.id)
                             ForEach(section.channels) { ch in
                                 let selected = ch.id == snapshot.activeChannelId
-                                if !isCollapsed || selected {
+                                let channelThreads = snapshot.threads.filter { $0.channelId == ch.id }
+                                let hasSelectedThread = channelThreads.contains { $0.id == snapshot.activeChannelId }
+                                if !isCollapsed || selected || hasSelectedThread {
                                     Button {
                                         onSelectChannel(ch.spaceId, ch.id)
                                     } label: {
@@ -238,6 +241,40 @@ struct SpaceChannelDrawer: View {
                                         .padding(.horizontal, 8)
                                     }
                                     .buttonStyle(.plain)
+
+                                    ForEach(channelThreads) { thread in
+                                        let threadSelected = thread.id == snapshot.activeChannelId
+                                        if !isCollapsed || threadSelected {
+                                            Button {
+                                                onSelectThread(thread.spaceId, thread.id)
+                                            } label: {
+                                                HStack(spacing: 8) {
+                                                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                                        .fill(threadSelected ? ColaTheme.accent : Color.secondary.opacity(0.35))
+                                                        .frame(width: 2, height: 14)
+                                                    Text(thread.name)
+                                                        .font(.cola(compactChannels ? .caption : .subheadline, weight: threadSelected ? .semibold : .regular))
+                                                        .foregroundStyle(threadSelected ? .primary : .secondary)
+                                                        .lineLimit(1)
+                                                    Spacer()
+                                                    if thread.messageCount > 0 {
+                                                        Text("\(thread.messageCount)")
+                                                            .font(.cola(.caption2))
+                                                            .foregroundStyle(.secondary)
+                                                    }
+                                                }
+                                                .padding(.leading, 22)
+                                                .padding(.trailing, 10)
+                                                .frame(height: compactChannels ? 26 : 32)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                        .fill(threadSelected ? ColaTheme.accent.opacity(0.14) : Color.clear)
+                                                )
+                                                .padding(.horizontal, 8)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
                                 }
                             }
                         }
