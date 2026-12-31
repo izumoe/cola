@@ -5,8 +5,8 @@ import AVFoundation
 
 private enum DrawerTab: Hashable {
     case spaces
+    case notifications
     case profile
-    case settings
 }
 
 private struct IosReactionPickerTarget: Identifiable {
@@ -21,6 +21,7 @@ struct NavigationShell: View {
     @Namespace private var glassMorphNamespace
     @State private var drawerOpen = false
     @State private var drawerTab: DrawerTab = .spaces
+    @State private var showSettingsSheet = false
     @State private var drawerDragOffset: CGFloat = 0
     @State private var isDraggingDrawer = false
     @State private var showComposerEmojiDrawer = false
@@ -108,6 +109,15 @@ struct NavigationShell: View {
                         onDismiss: { reactionPickerTarget = nil }
                     )
                     .presentationDetents([.large])
+                    .presentationBackground(ColaTheme.surface(isDark: snapshot.isDark))
+                }
+                .sheet(isPresented: $showSettingsSheet) {
+                    SettingsSheetView(
+                        snapshot: snapshot,
+                        onEvent: bridge.dispatch,
+                        onDismiss: { showSettingsSheet = false },
+                        isEmbedded: false
+                    )
                     .presentationBackground(ColaTheme.surface(isDark: snapshot.isDark))
                 }
                 .sheet(
@@ -217,6 +227,19 @@ struct NavigationShell: View {
                         bridge.dispatch(.joinSpaceByInvite(input: input))
                     }
                 )
+            case .notifications:
+                NotificationsTabView(
+                    notifications: snapshot.notifications,
+                    unreadCount: snapshot.unreadNotifications,
+                    hasMore: snapshot.hasMoreNotifications,
+                    isLoading: snapshot.isLoadingNotifications,
+                    isDark: snapshot.isDark,
+                    onOpenNotification: { notifId in
+                        bridge.dispatch(.openNotification(notificationId: notifId))
+                        setDrawer(open: false)
+                    },
+                    onEvent: bridge.dispatch
+                )
             case .profile:
                 let auth = snapshot.auth
                 ScrollView {
@@ -237,6 +260,9 @@ struct NavigationShell: View {
                         pdsUrl: auth.pdsUrl ?? "",
                         appviewUrl: auth.appviewUrl,
                         authMethodLabel: auth.authMethod == .oauth ? "OAuth" : (auth.authMethod == .demo ? "Demo" : "App Password"),
+                        onOpenSettings: {
+                            showSettingsSheet = true
+                        },
                         onAction: { action in
                             switch action {
                             case .signOut:
@@ -259,15 +285,6 @@ struct NavigationShell: View {
                     .padding(.bottom, 88)
                 }
                 .background(ColaTheme.surface(isDark: snapshot.isDark).ignoresSafeArea())
-            case .settings:
-                SettingsSheetView(
-                    snapshot: snapshot,
-                    onEvent: bridge.dispatch,
-                    onDismiss: {
-                        withAnimation(.easeInOut(duration: 0.18)) { drawerTab = .spaces }
-                    },
-                    isEmbedded: true
-                )
             }
         }
         .frame(width: drawerWidth)
@@ -591,6 +608,21 @@ struct NavigationShell: View {
             drawerTabButton(tab: .spaces, label: "Spaces") {
                 PhosphorIcon(name: "ic_phosphor_hash", size: 17)
             }
+            drawerTabButton(tab: .notifications, label: "Inbox") {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: drawerTab == .notifications ? "bell.fill" : "bell")
+                        .font(.system(size: 16, weight: .medium))
+                    if snapshot.unreadNotifications > 0 {
+                        Text(snapshot.unreadNotifications > 99 ? "99+" : "\(snapshot.unreadNotifications)")
+                            .font(.cola(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.red))
+                            .offset(x: 9, y: -6)
+                    }
+                }
+            }
             drawerTabButton(tab: .profile, label: "Profile") {
                 ZStack(alignment: .bottomTrailing) {
                     ColaAvatarView(
@@ -605,9 +637,6 @@ struct NavigationShell: View {
                         .fill(colaPresenceColor(for: snapshot.auth.onlineState))
                         .frame(width: 7, height: 7)
                 }
-            }
-            drawerTabButton(tab: .settings, label: "Settings") {
-                PhosphorIcon(name: "ic_phosphor_gear_six", size: 17)
             }
         }
         .padding(.horizontal, 6)
@@ -627,6 +656,9 @@ struct NavigationShell: View {
             }
             withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
                 drawerTab = tab
+            }
+            if tab == .notifications {
+                bridge.dispatch(.refreshNotifications)
             }
         } label: {
             HStack(spacing: 6) {
@@ -959,7 +991,7 @@ private struct SheetDetailView: View {
                     isLoading: isLoading,
                     onEvent: onEvent
                 )
-            case let .userProfile(did, displayName, handle, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, onlineState, statusText, statusEmoji, isBot, isLoading):
+            case let .userProfile(did, displayName, handle, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, onlineState, statusText, statusEmoji, isBot, isLoading, spaceId, canKick, canBan, canManageRoles, memberRoles, spaceRoles):
                 UserProfileSheetView(
                     did: did,
                     displayName: displayName,
@@ -975,9 +1007,16 @@ private struct SheetDetailView: View {
                     statusEmoji: statusEmoji,
                     isBot: isBot,
                     isLoading: isLoading,
-                    onAction: onAction
+                    spaceId: spaceId,
+                    canKick: canKick,
+                    canBan: canBan,
+                    canManageRoles: canManageRoles,
+                    memberRoles: memberRoles,
+                    spaceRoles: spaceRoles,
+                    onAction: onAction,
+                    onEvent: onEvent
                 )
-            case let .spaceInfo(spaceId, name, handle, description, memberCount, iconUrl, iconLocalPath, bannerUrl, bannerLocalPath, inviteUrl, isCreatingInvite, isLeaving, error, canLeave, isMuted):
+            case let .spaceInfo(spaceId, name, handle, description, memberCount, iconUrl, iconLocalPath, bannerUrl, bannerLocalPath, inviteUrl, isCreatingInvite, isLeaving, error, canLeave, isMuted, canManageSpace):
                 SpaceInfoSheetView(
                     spaceId: spaceId,
                     name: name,
@@ -994,7 +1033,30 @@ private struct SheetDetailView: View {
                     error: error,
                     canLeave: canLeave,
                     isMuted: isMuted,
-                    onAction: onAction
+                    canManageSpace: canManageSpace,
+                    onAction: onAction,
+                    onEvent: onEvent
+                )
+            case let .spaceAdmin(spaceId, name, description, requiresApprovalToJoin, linkEmbeds, permissions, categories, channels, invitations, roles, bans, modLog, applications, isLoading, isBusy, error):
+                SpaceAdminSheetView(
+                    spaceId: spaceId,
+                    name: name,
+                    descriptionText: description,
+                    requiresApprovalToJoin: requiresApprovalToJoin,
+                    linkEmbeds: linkEmbeds,
+                    permissions: permissions,
+                    categories: categories,
+                    channels: channels,
+                    invitations: invitations,
+                    roles: roles,
+                    bans: bans,
+                    modLog: modLog,
+                    applications: applications,
+                    isLoading: isLoading,
+                    isBusy: isBusy,
+                    error: error,
+                    onAction: onAction,
+                    onEvent: onEvent
                 )
             }
         }

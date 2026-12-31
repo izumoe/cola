@@ -36,10 +36,12 @@ pub use media::{
 };
 pub use mock::MockColaClient;
 pub use models::{
-    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, BridgedReactor, Channel,
-    ChannelKind, CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile,
-    Message, MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space,
-    StatusUpdateInput, TextFacet, ThreadAnchor, ThreadSummary, UnreadStatus,
+    Attachment, AttachmentKind, AuthorProfile, BannedMember, BridgeAttribution, BridgedReactor,
+    Channel, ChannelKind, CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature,
+    JoinApplication, MemberProfile, Message, MessageReplyRef, ModerationLogEntry, NotificationItem,
+    NotificationPage, PendingAttachment, ProfileUpdateInput, Reaction, Space, SpaceCategory,
+    SpaceInvitation, SpaceRole, StatusUpdateInput, TextFacet, ThreadAnchor, ThreadSummary,
+    UnreadStatus,
 };
 pub use oauth::{
     begin_oauth, complete_oauth, native_client_id_for_appview, refresh_oauth_session,
@@ -2266,5 +2268,284 @@ mod tests {
         assert_eq!(msg.attachments[1].kind, AttachmentKind::File);
         assert_eq!(msg.attachments[1].title, "notes.pdf");
         assert_eq!(msg.attachments[1].subtitle, "application/pdf · 2 KB");
+    }
+
+    #[test]
+    fn notification_endpoints_parse_list_unread_seen_and_clear() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("listNotifications") {
+                    r#"{
+                        "cursor": "next-1",
+                        "notifications": [{
+                            "id": "n1",
+                            "kind": "mention",
+                            "author": { "did": "did:plc:alice", "handle": "alice.bsky.social", "displayName": "Alice" },
+                            "channel": "at:space/did:plc:sp1/ch-gen",
+                            "community": "did:plc:sp1",
+                            "message": {
+                                "uri": "at://did:plc:alice/social.colibri.beta.message/m9",
+                                "rkey": "m9",
+                                "channel": "at:space/did:plc:sp1/ch-gen",
+                                "author": { "did": "did:plc:alice", "handle": "alice.bsky.social", "displayName": "Alice" },
+                                "text": "ping @me",
+                                "facets": [{
+                                    "index": { "byteStart": 5, "byteEnd": 8 },
+                                    "features": [{ "$type": "social.colibri.richtext.facet#mention", "did": "did:plc:me" }]
+                                }],
+                                "createdAt": "2026-12-30T20:00:00Z"
+                            },
+                            "indexedAt": "2026-12-30T20:00:01Z"
+                        }]
+                    }"#
+                } else if req.contains("getUnreadCount") {
+                    r#"{"count": 3}"#
+                } else if req.contains("updateSeen") {
+                    r#"{"unread": 0}"#
+                } else if req.contains("notification.clear") {
+                    r#"{"clearedAt": "2026-12-31T00:00:00Z", "unread": 0}"#
+                } else {
+                    r#"{}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+            }
+        });
+
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.bsky.social".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url.clone(),
+            appview_url: base_url,
+            credentials: auth::AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::new(session).unwrap();
+        let page = client.list_notifications(50, None).unwrap();
+        assert_eq!(page.cursor.as_deref(), Some("next-1"));
+        assert_eq!(page.notifications.len(), 1);
+        assert_eq!(page.notifications[0].id, "n1");
+        assert_eq!(page.notifications[0].kind, "mention");
+        assert_eq!(page.notifications[0].message_id.as_deref(), Some("m9"));
+        assert_eq!(page.notifications[0].message_text, "ping @me");
+        assert_eq!(page.notifications[0].facets.len(), 1);
+
+        assert_eq!(client.get_unread_notification_count().unwrap(), 3);
+        assert_eq!(
+            client.mark_notifications_seen("2026-12-31T00:00:00Z").unwrap(),
+            0
+        );
+        assert_eq!(client.clear_notifications("2026-12-31T00:00:00Z").unwrap(), 0);
+        let _ = server.join();
+    }
+
+    #[test]
+    fn admin_endpoints_cover_channels_categories_moderation_roles_and_applications() {
+        let log = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let log_srv = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, body| {
+            log_srv
+                .lock()
+                .unwrap()
+                .push((method.to_string(), path.to_string(), body.to_string()));
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("POST", "/xrpc/social.colibri.beta.community.update") => (
+                    200,
+                    vec![],
+                    r#"{"community":{"did":"did:plc:sp1","handle":"sp.bsky","name":"Renamed","description":"New","managingApp":"did:web:api.colibri.social","memberCount":5,"requiresApprovalToJoin":true,"linkEmbeds":false,"viewer":{"isOwner":true,"permissions":["community.admin"]}}}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listCategories") => (
+                    200,
+                    vec![],
+                    r#"{"categories":[{"rkey":"cat-1","name":"General","position":0}]}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.channel.create") => (
+                    200,
+                    vec![],
+                    r#"{"channel":{"space":"at:space/did:plc:sp1/ch-new","type":"social.colibri.beta.channel.voice","name":"lounge","description":"Hangout"}}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.channel.update") => (
+                    200,
+                    vec![],
+                    r#"{"channel":{"space":"at:space/did:plc:sp1/ch-new","type":"social.colibri.beta.channel.voice","name":"chill","description":"Updated"}}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.channel.delete")
+                | ("POST", "/xrpc/social.colibri.beta.category.delete")
+                | ("POST", "/xrpc/social.colibri.beta.community.deleteInvitation")
+                | ("POST", "/xrpc/social.colibri.beta.community.kick")
+                | ("POST", "/xrpc/social.colibri.beta.community.ban")
+                | ("POST", "/xrpc/social.colibri.beta.community.unban")
+                | ("POST", "/xrpc/social.colibri.beta.role.delete")
+                | ("POST", "/xrpc/social.colibri.beta.community.dismissApplication") => {
+                    (200, vec![], r#"{}"#.into())
+                }
+                ("POST", "/xrpc/social.colibri.beta.category.create") => (
+                    200,
+                    vec![],
+                    r#"{"category":{"rkey":"cat-2","name":"Voice","position":1}}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.category.update") => (
+                    200,
+                    vec![],
+                    r#"{"category":{"rkey":"cat-2","name":"Audio","position":1}}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listInvitations") => (
+                    200,
+                    vec![],
+                    r#"{"invitations":[{"code":"ABC123","createdBy":"did:plc:me","active":true,"createdAt":"2026-12-30T00:00:00Z","uses":2,"maxUses":10,"skipApproval":false}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listBans") => (
+                    200,
+                    vec![],
+                    r#"{"bans":[{"actor":{"did":"did:plc:bad","handle":"bad.bsky","displayName":"Bad"},"reason":"spam","bannedBy":"did:plc:me","bannedAt":"2026-12-30T01:00:00Z"}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listModerationLog") => (
+                    200,
+                    vec![],
+                    r#"{"entries":[{"rkey":"e1","action":"ban","subject":{"did":"did:plc:bad","handle":"bad.bsky","displayName":"Bad"},"reason":"spam","createdBy":"did:plc:me","createdAt":"2026-12-30T01:00:00Z"}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listRoles") => (
+                    200,
+                    vec![],
+                    r##"{"roles":[{"rkey":"r1","name":"Mod","color":"#5865F2","permissions":["member.kick"],"position":10,"hoisted":true,"mentionable":true,"protected":false,"default":false,"memberCount":1}]}"##.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.role.create") => (
+                    200,
+                    vec![],
+                    r##"{"role":{"rkey":"r2","name":"Helper","color":"#23A55A","permissions":["approval.manage"],"position":5,"hoisted":false,"mentionable":true,"protected":false,"default":false,"memberCount":0}}"##.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.role.update") => (
+                    200,
+                    vec![],
+                    r##"{"role":{"rkey":"r2","name":"Helper+","color":"#23A55A","permissions":["approval.manage"],"position":5,"hoisted":true,"mentionable":true,"protected":false,"default":false,"memberCount":0}}"##.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.community.setMemberRoles") => {
+                    (200, vec![], r#"{"member":{"roles":["r1","r2"]}}"#.into())
+                }
+                ("GET", "/xrpc/social.colibri.beta.community.listApplications") => (
+                    200,
+                    vec![],
+                    r#"{"applications":[{"actor":{"did":"did:plc:app","handle":"app.bsky","displayName":"Applicant"},"createdAt":"2026-12-30T02:00:00Z","dismissed":false}]}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.community.approveApplication") => {
+                    (200, vec![], r#"{"member":{"roles":["members"]}}"#.into())
+                }
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+        let sp = client
+            .update_community("did:plc:sp1", "", Some("Renamed"), Some("New"), Some(true), Some(false))
+            .unwrap();
+        assert_eq!(sp.name, "Renamed");
+        assert!(sp.requires_approval_to_join);
+        assert!(!sp.link_embeds);
+        assert!(sp.is_owner);
+
+        let cats = client.list_categories("did:plc:sp1", "").unwrap();
+        assert_eq!(cats[0].rkey, "cat-1");
+        let ch = client
+            .create_channel("did:plc:sp1", "", "lounge", ChannelKind::Voice, Some("cat-1"), Some("Hangout"))
+            .unwrap();
+        assert_eq!(ch.kind, ChannelKind::Voice);
+        let ch2 = client
+            .update_channel(&ch.id, "", Some("chill"), Some("Updated"), None, true)
+            .unwrap();
+        assert_eq!(ch2.name, "chill");
+        client.delete_channel(&ch.id, "").unwrap();
+
+        let c2 = client.create_category("did:plc:sp1", "", "Voice").unwrap();
+        assert_eq!(c2.rkey, "cat-2");
+        let c3 = client.update_category("did:plc:sp1", "", "cat-2", "Audio").unwrap();
+        assert_eq!(c3.name, "Audio");
+        client.delete_category("did:plc:sp1", "", "cat-2").unwrap();
+
+        let invs = client.list_invitations("did:plc:sp1", "").unwrap();
+        assert_eq!(invs[0].code, "ABC123");
+        client.delete_invitation("did:plc:sp1", "", "ABC123").unwrap();
+
+        client.kick_member("did:plc:sp1", "", "did:plc:bad", Some("bye")).unwrap();
+        client.ban_member("did:plc:sp1", "", "did:plc:bad", Some("spam"), Some("lastDay")).unwrap();
+        client.unban_member("did:plc:sp1", "", "did:plc:bad", None).unwrap();
+        assert_eq!(client.list_bans("did:plc:sp1", "").unwrap()[0].did, "did:plc:bad");
+        assert_eq!(client.list_moderation_log("did:plc:sp1", "").unwrap()[0].action, "ban");
+
+        let roles = client.list_roles("did:plc:sp1", "").unwrap();
+        assert_eq!(roles[0].name, "Mod");
+        let r2 = client
+            .create_role("did:plc:sp1", "", "Helper", Some("#23A55A"), &["approval.manage".into()], false, true)
+            .unwrap();
+        assert_eq!(r2.rkey, "r2");
+        let r3 = client
+            .update_role("did:plc:sp1", "", "r2", Some("Helper+"), None, None, Some(true), None)
+            .unwrap();
+        assert!(r3.hoisted);
+        client.delete_role("did:plc:sp1", "", "r2").unwrap();
+        assert_eq!(
+            client
+                .set_member_roles("did:plc:sp1", "", "did:plc:u", &["r1".into(), "r2".into()])
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let apps = client.list_applications("did:plc:sp1", "", false).unwrap();
+        assert_eq!(apps[0].did, "did:plc:app");
+        client.approve_application("did:plc:sp1", "", "did:plc:app").unwrap();
+        client.dismiss_application("did:plc:sp1", "", "did:plc:app").unwrap();
+
+        drop(client);
+        drop(join);
+        let calls = log.lock().unwrap();
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.community.ban"
+            && b.contains(r#""hideMessages":"lastDay""#)));
     }
 }

@@ -8,27 +8,30 @@ use cola_core::{
     begin_oauth, build_http_client, color_from_did, complete_oauth, detect_media_format,
     login_with_app_password, parse_colibri_internal_link, parse_colibri_pack_link,
     parse_composer_text,
-    read_image_dimensions, utc_now_iso, ActorProfileSummary, Attachment, AttachmentKind,
-    AuthSession, Channel,
+    read_image_dimensions, short_time_label, utc_now_iso, ActorProfileSummary, Attachment,
+    AttachmentKind, AuthSession, BannedMember, Channel,
     ChannelKind, ColibriClient, ColibriInternalLink, CustomEmoji, EmojiPack, FacetFeature,
-    InMemoryStore, InvitationDetails, JoinCommunityOutcome, LiveSyncHandle, LiveSyncUpdate,
-    LocalStore, MediaCache, MemberProfile, Message,
-    MessageReplyRef, MockColaClient, PendingAttachment, PendingOAuthFlow, PersistedSession,
-    ProfileUpdateInput, SessionState, Space, StatusUpdateInput, StreamEvent, StreamEventParser,
-    TextFacet, ThreadAnchor, ThreadSummary, UnreadStatus, WorkspaceCache, DEFAULT_APPVIEW_URL,
-    NATIVE_CALLBACK_SCHEME,
+    InMemoryStore, InvitationDetails, JoinApplication, JoinCommunityOutcome, LiveSyncHandle,
+    LiveSyncUpdate, LocalStore, MediaCache, MemberProfile, Message,
+    MessageReplyRef, MockColaClient, ModerationLogEntry, NotificationItem, PendingAttachment,
+    PendingOAuthFlow, PersistedSession, ProfileUpdateInput, SessionState, Space, SpaceCategory,
+    SpaceInvitation, SpaceRole, StatusUpdateInput, StreamEvent,
+    StreamEventParser, TextFacet, ThreadAnchor, ThreadSummary, UnreadStatus, WorkspaceCache,
+    DEFAULT_APPVIEW_URL, NATIVE_CALLBACK_SCHEME,
 };
 pub use cola_core::{CachedMedia, MediaFormat};
 use cola_ui_models::{
     ActiveSheetSnapshot, AttachmentCardModel, AttachmentKindModel, AuthMethodLabel, AuthSnapshot,
-    AuthStatus, AuthorModel, BridgeUpdate, CanvasInsets, ChannelKindModel, ChannelSummaryModel,
-    ComposerAttachmentModel, ComposerSnapshot, ConnectionStatus, ContextMenuItem,
-    CustomEmojiModel, DeliveryStateModel, DynamicPaletteModel, EditingBannerModel,
+    AuthStatus, AuthorModel, BannedMemberModel, BridgeUpdate, CanvasInsets, ChannelKindModel,
+    ChannelSummaryModel, ComposerAttachmentModel, ComposerSnapshot, ConnectionStatus,
+    ContextMenuItem, CustomEmojiModel, DeliveryStateModel, DynamicPaletteModel, EditingBannerModel,
     EmojiPackKindModel, EmojiPackModel,
     FeedItemModel,
-    HapticKind, HostEvent, MemberSummaryModel, MentionKindModel, ReactionGroupModel, ReactionModel,
+    HapticKind, HostEvent, JoinApplicationModel, MemberSummaryModel, MentionKindModel,
+    ModerationLogEntryModel, NotificationItemModel, ReactionGroupModel, ReactionModel,
     ReactorModel, ReplyBannerModel,
     ReplyQuoteModel, RichTextSpanModel, ScreenPoint, SheetAction, SheetDetent, SheetPayload,
+    SpaceAdminPermissionsModel, SpaceCategoryModel, SpaceInvitationModel, SpaceRoleModel,
     SpaceSummaryModel, StatusBarStyle, ThreadSummaryModel, UiAction, ViewSnapshot,
 };
 use parking_lot::Mutex;
@@ -208,6 +211,19 @@ struct InnerState {
     outgoing_messages: HashMap<String, OutgoingMessageRecord>,
     muted_spaces: HashSet<String>,
     muted_channels: HashSet<String>,
+    categories_by_space: HashMap<String, Vec<SpaceCategory>>,
+    invitations_by_space: HashMap<String, Vec<SpaceInvitation>>,
+    roles_by_space: HashMap<String, Vec<SpaceRole>>,
+    bans_by_space: HashMap<String, Vec<BannedMember>>,
+    mod_log_by_space: HashMap<String, Vec<ModerationLogEntry>>,
+    applications_by_space: HashMap<String, Vec<JoinApplication>>,
+    admin_loading: bool,
+    admin_busy: bool,
+    admin_error: Option<String>,
+    notifications: Vec<NotificationItem>,
+    notifications_cursor: Option<String>,
+    unread_notifications: u32,
+    is_loading_notifications: bool,
     reaction_usage: BTreeMap<String, u32>,
     last_channel_by_space: HashMap<String, String>,
     reply_target: Option<MessageReplyRef>,
@@ -507,14 +523,19 @@ impl InnerState {
 
     fn mark_channel_read(&mut self, channel_id: &str) -> Option<BgJob> {
         let latest = if self.active_channel_id == channel_id {
-            self.messages
-                .last()
-                .map(|m| m.placement.clone().unwrap_or_else(|| m.id.clone()))
+            self.messages.iter().rev().find_map(|m| {
+                m.placement
+                    .clone()
+                    .or_else(|| (!m.id.starts_with("local-")).then(|| m.id.clone()))
+            })
         } else {
-            self.messages_by_channel
-                .get(channel_id)
-                .and_then(|list| list.last())
-                .map(|m| m.placement.clone().unwrap_or_else(|| m.id.clone()))
+            self.messages_by_channel.get(channel_id).and_then(|list| {
+                list.iter().rev().find_map(|m| {
+                    m.placement
+                        .clone()
+                        .or_else(|| (!m.id.starts_with("local-")).then(|| m.id.clone()))
+                })
+            })
         };
         let entry = self
             .unread_by_channel
@@ -525,6 +546,8 @@ impl InnerState {
                 unread_mentions: 0,
                 cursor: None,
             });
+        let was_unread = entry.has_unread;
+        let prev_cursor = entry.cursor.clone();
         entry.has_unread = false;
         entry.unread_mentions = 0;
         if let Some(ref cur) = latest {
@@ -534,6 +557,9 @@ impl InnerState {
             return None;
         }
         let cursor = latest?;
+        if !was_unread && prev_cursor.as_deref() == Some(cursor.as_str()) {
+            return None;
+        }
         let should_push = match self.last_read_push.get(channel_id) {
             Some((prev, ts)) if prev == &cursor && ts.elapsed() < Duration::from_secs(2) => false,
             _ => true,
@@ -541,7 +567,20 @@ impl InnerState {
         if !should_push {
             return None;
         }
-        let space = self.active_space().cloned()?;
+        let space = self
+            .channels_by_space
+            .iter()
+            .find(|(_, chs)| chs.iter().any(|c| c.id == channel_id))
+            .map(|(sid, _)| sid.as_str())
+            .or_else(|| {
+                self.threads_by_space
+                    .iter()
+                    .find(|(_, ths)| ths.iter().any(|t| t.id == channel_id))
+                    .map(|(sid, _)| sid.as_str())
+            })
+            .and_then(|sid| self.spaces.iter().find(|s| s.id == sid))
+            .or_else(|| self.active_space())
+            .cloned()?;
         self.last_read_push
             .insert(channel_id.to_string(), (cursor.clone(), std::time::Instant::now()));
         Some(BgJob::PutReadCursor {
@@ -883,6 +922,64 @@ impl InnerState {
             error: self.auth_error.clone(),
         };
 
+        let notification_models: Vec<NotificationItemModel> = self
+            .notifications
+            .iter()
+            .map(|n| {
+                let space_name = self
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == n.community_did)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| "Space".to_string());
+                let channel_name = self
+                    .channels_by_space
+                    .get(&n.community_did)
+                    .and_then(|chs| chs.iter().find(|c| c.id == n.channel_id))
+                    .map(|c| c.name.trim_start_matches('#').to_string())
+                    .or_else(|| n.thread_name.clone())
+                    .unwrap_or_else(|| {
+                        n.channel_id
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&n.channel_id)
+                            .to_string()
+                    });
+                let author_avatar_local_path = n
+                    .author_avatar_url
+                    .as_deref()
+                    .and_then(|u| self.media_cache.local_path_for(u));
+                let mut rich_spans = flatten_facets(&n.message_text, &n.facets, &self.emoji_registry);
+                for span in &mut rich_spans {
+                    if let Some(url) = span.custom_emoji_url.as_deref() {
+                        span.custom_emoji_local_path = self.media_cache.local_path_for(url);
+                    }
+                }
+                NotificationItemModel {
+                    id: n.id.clone(),
+                    kind: n.kind.clone(),
+                    author_did: n.author_did.clone(),
+                    author_name: n.author_name.clone(),
+                    author_handle: n.author_handle.clone(),
+                    author_avatar_url: n.author_avatar_url.clone(),
+                    author_avatar_local_path,
+                    space_id: n.community_did.clone(),
+                    space_name,
+                    channel_id: n.channel_id.clone(),
+                    channel_name,
+                    thread_id: n.thread_id.clone(),
+                    thread_name: n.thread_name.clone(),
+                    message_id: n.message_id.clone(),
+                    preview: n.message_text.clone(),
+                    rich_spans,
+                    mention_role: n.mention_role.clone(),
+                    timestamp: short_time_label(&n.indexed_at),
+                    indexed_at: n.indexed_at.clone(),
+                    is_unread: n.seen_at.is_none(),
+                }
+            })
+            .collect();
+
         let typing_users: Vec<String> = self
             .typing_by_channel
             .get(&self.active_channel_id)
@@ -955,6 +1052,10 @@ impl InnerState {
             typing_users,
             frequent_reactions: self.frequent_reactions(),
             animate_gifs: self.animate_gifs,
+            notifications: notification_models,
+            unread_notifications: self.unread_notifications,
+            has_more_notifications: self.notifications_cursor.is_some(),
+            is_loading_notifications: self.is_loading_notifications,
             feed_banner: self.feed_banner.clone(),
             connection_status: self.connection_status,
             composer: ComposerSnapshot {
@@ -1357,6 +1458,10 @@ impl InnerState {
         self.invite_loading.clear();
         self.pack_loading.clear();
         self.invite_joining.clear();
+        self.notifications.clear();
+        self.notifications_cursor = None;
+        self.unread_notifications = 0;
+        self.is_loading_notifications = false;
         self.invite_status.clear();
         for em in &demo_emojis {
             self.library_emoji_uris.push(em.uri.clone());
@@ -1387,6 +1492,14 @@ impl InnerState {
         self.active_space_id = active_space_id;
         self.active_channel_id = active_channel_id;
         self.messages = messages;
+        self.notifications = client.seed_notifications();
+        self.notifications_cursor = None;
+        self.unread_notifications = self
+            .notifications
+            .iter()
+            .filter(|n| n.seen_at.is_none())
+            .count() as u32;
+        self.is_loading_notifications = false;
         self.next_cursor_by_channel.clear();
         self.unread_by_channel.clear();
         self.unread_divider_cursor_by_channel.clear();
@@ -1453,6 +1566,10 @@ impl InnerState {
         self.invite_loading.clear();
         self.pack_loading.clear();
         self.invite_joining.clear();
+        self.notifications.clear();
+        self.notifications_cursor = None;
+        self.unread_notifications = 0;
+        self.is_loading_notifications = false;
         self.invite_status.clear();
         self.active_space_id.clear();
         self.active_channel_id.clear();
@@ -1634,6 +1751,7 @@ impl InnerState {
                     .as_deref()
                     .and_then(|u| self.media_cache.local_path_for(u));
             }
+            SheetPayload::SpaceAdmin { .. } => {}
         }
     }
 
@@ -1863,8 +1981,23 @@ impl InnerState {
     }
 
     fn build_user_profile_payload(&self, did: &str, is_loading: bool) -> SheetPayload {
+        let active_sp = self.active_space();
+        let is_self = !did.is_empty() && did == self.session.did();
+        let space_id = active_sp.map(|s| s.id.clone());
+        let can_kick = !is_self && active_sp.is_some_and(|s| s.has_permission("member.kick"));
+        let can_ban = !is_self && active_sp.is_some_and(|s| s.has_permission("member.ban"));
+        let can_manage_roles = active_sp.is_some_and(|s| s.has_permission("role.manage"));
+        let member = self.active_members().iter().find(|m| m.did == did);
+        let member_roles = member.map(|m| m.roles.clone()).unwrap_or_default();
+        let space_roles: Vec<SpaceRoleModel> = if can_manage_roles {
+            active_sp
+                .and_then(|s| self.roles_by_space.get(&s.id))
+                .map(|list| list.iter().map(role_to_model).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if let Some(cached) = self.profile_cache.get(did) {
-            let member = self.active_members().iter().find(|m| m.did == did);
             let avatar_local_path = cached
                 .avatar_url
                 .as_deref()
@@ -1894,9 +2027,15 @@ impl InnerState {
                 status_emoji: cached.status_emoji.clone(),
                 is_bot: member.is_some_and(|m| m.is_bot),
                 is_loading,
+                space_id,
+                can_kick,
+                can_ban,
+                can_manage_roles,
+                member_roles,
+                space_roles,
             };
         }
-        if !did.is_empty() && did == self.session.did() {
+        if is_self {
             let avatar_url = self.session.avatar_url().map(str::to_string);
             let avatar_local_path = avatar_url
                 .as_deref()
@@ -1916,10 +2055,15 @@ impl InnerState {
                 status_emoji: self.session.status_emoji().to_string(),
                 is_bot: false,
                 is_loading,
+                space_id,
+                can_kick,
+                can_ban,
+                can_manage_roles,
+                member_roles,
+                space_roles,
             };
         }
         let fallback = self.resolve_reactor(did);
-        let member = self.active_members().iter().find(|m| m.did == did);
         SheetPayload::UserProfile {
             did: fallback.did,
             display_name: fallback.display_name,
@@ -1937,6 +2081,12 @@ impl InnerState {
             status_emoji: String::new(),
             is_bot: member.is_some_and(|m| m.is_bot),
             is_loading,
+            space_id,
+            can_kick,
+            can_ban,
+            can_manage_roles,
+            member_roles,
+            space_roles,
         }
     }
 
@@ -1945,6 +2095,10 @@ impl InnerState {
             return None;
         }
         let should_fetch = self.auth_status == AuthStatus::SignedIn;
+        if self.auth_status == AuthStatus::Demo {
+            let sid = self.active_space_id.clone();
+            self.seed_demo_admin_if_needed(&sid, &MockColaClient::new());
+        }
         let is_loading = should_fetch && !self.profile_cache.contains_key(did);
         self.sheet_seq += 1;
         let id = format!("sheet-user-{}", self.sheet_seq);
@@ -2218,6 +2372,7 @@ impl InnerState {
             error: None,
             can_leave: self.spaces.len() > 1 || self.auth_status == AuthStatus::SignedIn,
             is_muted: self.muted_spaces.contains(&space.id),
+            can_manage_space: space.can_manage_any(),
         };
         self.sheet_seq += 1;
         let id = format!("sheet-space-{}", self.sheet_seq);
@@ -2235,6 +2390,196 @@ impl InnerState {
             detent,
             payload,
         });
+    }
+
+    fn build_space_admin_payload(&self, space_id: &str) -> Option<SheetPayload> {
+        let space = self.spaces.iter().find(|s| s.id == space_id)?;
+        let perms = SpaceAdminPermissionsModel {
+            can_manage_space: space.has_permission("community.manage"),
+            can_create_channel: space.has_permission("channel.create"),
+            can_update_channel: space.has_permission("channel.update"),
+            can_delete_channel: space.has_permission("channel.delete"),
+            can_manage_categories: space.has_permission("category.create")
+                || space.has_permission("category.update")
+                || space.has_permission("category.delete"),
+            can_manage_invites: space.has_permission("invitation.create")
+                || space.has_permission("invitation.delete"),
+            can_kick: space.has_permission("member.kick"),
+            can_ban: space.has_permission("member.ban"),
+            can_unban: space.has_permission("member.unban"),
+            can_view_mod_log: space.has_permission("moderation.viewLog"),
+            can_manage_roles: space.has_permission("role.manage"),
+            can_manage_applications: space.has_permission("approval.manage"),
+        };
+        let space_muted = self.muted_spaces.contains(space_id);
+        let channels = self
+            .channels_by_space
+            .get(space_id)
+            .map(|list| {
+                list.iter()
+                    .map(|c| {
+                        let unread = self.unread_by_channel.get(&c.id);
+                        let is_muted = space_muted || self.muted_channels.contains(&c.id);
+                        ChannelSummaryModel {
+                            id: c.id.clone(),
+                            space_id: c.space_id.clone(),
+                            name: c.name.clone(),
+                            topic: c.topic.clone(),
+                            kind: match c.kind {
+                                ChannelKind::Text => ChannelKindModel::Text,
+                                ChannelKind::Voice => ChannelKindModel::Voice,
+                            },
+                            can_post: c.can_post,
+                            category_id: c.category_id.clone(),
+                            category_name: c.category_name.clone(),
+                            category_order: c.category_order,
+                            position: c.position,
+                            has_unread: !is_muted && unread.is_some_and(|u| u.has_unread),
+                            unread_mentions: unread.map(|u| u.unread_mentions).unwrap_or(0),
+                            is_muted,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let categories = self
+            .categories_by_space
+            .get(space_id)
+            .map(|list| {
+                list.iter()
+                    .map(|c| SpaceCategoryModel {
+                        rkey: c.rkey.clone(),
+                        name: c.name.clone(),
+                        position: c.position,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let invitations = self
+            .invitations_by_space
+            .get(space_id)
+            .map(|list| {
+                list.iter()
+                    .map(|i| SpaceInvitationModel {
+                        code: i.code.clone(),
+                        created_by: i.created_by.clone(),
+                        active: i.active,
+                        created_at: i.created_at.clone(),
+                        expires_at: i.expires_at.clone(),
+                        uses: i.uses,
+                        max_uses: i.max_uses,
+                        skip_approval: i.skip_approval,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let roles = self
+            .roles_by_space
+            .get(space_id)
+            .map(|list| list.iter().map(role_to_model).collect())
+            .unwrap_or_default();
+        let bans = self
+            .bans_by_space
+            .get(space_id)
+            .map(|list| {
+                list.iter()
+                    .map(|b| BannedMemberModel {
+                        did: b.did.clone(),
+                        handle: b.handle.clone(),
+                        display_name: b.display_name.clone(),
+                        avatar_url: b.avatar_url.clone(),
+                        reason: b.reason.clone(),
+                        banned_by: b.banned_by.clone(),
+                        banned_at: short_time_label(&b.banned_at),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mod_log = self
+            .mod_log_by_space
+            .get(space_id)
+            .map(|list| {
+                list.iter()
+                    .map(|e| ModerationLogEntryModel {
+                        rkey: e.rkey.clone(),
+                        action: e.action.clone(),
+                        subject_did: e.subject_did.clone(),
+                        subject_name: e.subject_name.clone(),
+                        reason: e.reason.clone(),
+                        created_by: e.created_by.clone(),
+                        created_at: short_time_label(&e.created_at),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let applications = self
+            .applications_by_space
+            .get(space_id)
+            .map(|list| {
+                list.iter()
+                    .map(|a| JoinApplicationModel {
+                        did: a.did.clone(),
+                        handle: a.handle.clone(),
+                        display_name: a.display_name.clone(),
+                        avatar_url: a.avatar_url.clone(),
+                        created_at: short_time_label(&a.created_at),
+                        dismissed: a.dismissed,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(SheetPayload::SpaceAdmin {
+            space_id: space.id.clone(),
+            name: space.name.clone(),
+            description: space.description.clone(),
+            requires_approval_to_join: space.requires_approval_to_join,
+            link_embeds: space.link_embeds,
+            permissions: perms,
+            categories,
+            channels,
+            invitations,
+            roles,
+            bans,
+            mod_log,
+            applications,
+            is_loading: self.admin_loading,
+            is_busy: self.admin_busy,
+            error: self.admin_error.clone(),
+        })
+    }
+
+    fn refresh_open_admin_sheet(&mut self, space_id: &str) {
+        let should_update = self.active_sheet.as_ref().is_some_and(|s| {
+            matches!(&s.payload, SheetPayload::SpaceAdmin { space_id: sid, .. } if sid == space_id)
+        });
+        if should_update {
+            if let Some(payload) = self.build_space_admin_payload(space_id) {
+                if let Some(active) = &mut self.active_sheet {
+                    active.payload = payload;
+                }
+            }
+        }
+    }
+
+    fn seed_demo_admin_if_needed(&mut self, space_id: &str, demo_client: &MockColaClient) {
+        self.categories_by_space
+            .entry(space_id.to_string())
+            .or_insert_with(|| demo_client.seed_categories_for_space(space_id));
+        self.roles_by_space
+            .entry(space_id.to_string())
+            .or_insert_with(|| demo_client.seed_roles_for_space(space_id));
+        self.invitations_by_space
+            .entry(space_id.to_string())
+            .or_insert_with(|| demo_client.seed_invitations_for_space(space_id));
+        self.bans_by_space
+            .entry(space_id.to_string())
+            .or_insert_with(|| demo_client.seed_bans_for_space(space_id));
+        self.mod_log_by_space
+            .entry(space_id.to_string())
+            .or_insert_with(|| demo_client.seed_mod_log_for_space(space_id));
+        self.applications_by_space
+            .entry(space_id.to_string())
+            .or_insert_with(|| demo_client.seed_applications_for_space(space_id));
     }
 
     fn remove_space_locally(&mut self, space_id: &str) -> Option<Space> {
@@ -2684,6 +3029,19 @@ impl ColaStore {
             outgoing_messages: HashMap::new(),
             muted_spaces: HashSet::new(),
             muted_channels: HashSet::new(),
+            categories_by_space: HashMap::new(),
+            invitations_by_space: HashMap::new(),
+            roles_by_space: HashMap::new(),
+            bans_by_space: HashMap::new(),
+            mod_log_by_space: HashMap::new(),
+            applications_by_space: HashMap::new(),
+            admin_loading: false,
+            admin_busy: false,
+            admin_error: None,
+            notifications: Vec::new(),
+            notifications_cursor: None,
+            unread_notifications: 0,
+            is_loading_notifications: false,
             reaction_usage: BTreeMap::new(),
             last_channel_by_space: HashMap::new(),
             reply_target: None,
@@ -2743,6 +3101,10 @@ impl ColaStore {
                 typing_users: Vec::new(),
                 frequent_reactions: Vec::new(),
                 animate_gifs: true,
+                notifications: Vec::new(),
+                unread_notifications: 0,
+                has_more_notifications: false,
+                is_loading_notifications: false,
                 feed_banner: None,
                 connection_status: ConnectionStatus::Offline,
                 composer: ComposerSnapshot {
@@ -2889,6 +3251,21 @@ impl ColaStore {
         }
         for member in state.active_members().iter().take(24) {
             push_unique(member.avatar_url.as_deref());
+        }
+        for n in state.notifications.iter().take(30) {
+            push_unique(n.author_avatar_url.as_deref());
+            for facet in &n.facets {
+                for feat in &facet.features {
+                    if let FacetFeature::CustomEmoji { uri, image_url, .. } = feat {
+                        let resolved = state
+                            .emoji_registry
+                            .get(uri)
+                            .and_then(|e| e.image_url.as_deref())
+                            .or(image_url.as_deref());
+                        push_unique(resolved);
+                    }
+                }
+            }
         }
         urls
     }
@@ -3126,6 +3503,7 @@ impl ColaStore {
         let mut notify_gpui = false;
         let mut persist_snapshot: Option<(String, Vec<Message>)> = None;
         let mut bg_job: Option<BgJob> = None;
+        let mut extra_bg_jobs: Vec<BgJob> = Vec::new();
 
         let update = {
             let mut state = self.inner.lock();
@@ -3491,6 +3869,110 @@ impl ColaStore {
                         notify_gpui = true;
                     }
                 }
+                HostEvent::RefreshNotifications => {
+                    if state.auth_status == AuthStatus::SignedIn
+                        && !state.is_loading_notifications
+                    {
+                        state.is_loading_notifications = true;
+                        state.commit_snapshot();
+                        bg_job = Some(BgJob::LoadNotifications { cursor: None });
+                    }
+                }
+                HostEvent::LoadMoreNotifications => {
+                    if state.auth_status == AuthStatus::SignedIn
+                        && !state.is_loading_notifications
+                    {
+                        if let Some(cursor) = state.notifications_cursor.clone() {
+                            state.is_loading_notifications = true;
+                            state.commit_snapshot();
+                            bg_job = Some(BgJob::LoadNotifications {
+                                cursor: Some(cursor),
+                            });
+                        }
+                    }
+                }
+                HostEvent::MarkNotificationsSeen => {
+                    let now = utc_now_iso();
+                    for n in &mut state.notifications {
+                        if n.seen_at.is_none() {
+                            n.seen_at = Some(now.clone());
+                        }
+                    }
+                    state.unread_notifications = 0;
+                    state.pending_actions.push(UiAction::TriggerHaptic {
+                        kind: HapticKind::Selection,
+                    });
+                    state.commit_snapshot();
+                    if state.auth_status == AuthStatus::SignedIn {
+                        bg_job = Some(BgJob::MarkNotificationsSeen { seen_at: now });
+                    }
+                }
+                HostEvent::ClearNotifications => {
+                    let now = utc_now_iso();
+                    state.notifications.clear();
+                    state.notifications_cursor = None;
+                    state.unread_notifications = 0;
+                    state.pending_actions.push(UiAction::TriggerHaptic {
+                        kind: HapticKind::MediumImpact,
+                    });
+                    state.commit_snapshot();
+                    if state.auth_status == AuthStatus::SignedIn {
+                        bg_job = Some(BgJob::ClearNotifications { cleared_at: now });
+                    }
+                }
+                HostEvent::OpenNotification { notification_id } => {
+                    let target = state
+                        .notifications
+                        .iter()
+                        .position(|n| n.id == notification_id)
+                        .map(|idx| {
+                            let n = &mut state.notifications[idx];
+                            let was_unread = n.seen_at.is_none();
+                            let seen_at = if was_unread {
+                                let ts = n.indexed_at.clone();
+                                n.seen_at = Some(utc_now_iso());
+                                Some(ts)
+                            } else {
+                                None
+                            };
+                            (
+                                was_unread,
+                                seen_at,
+                                n.community_did.clone(),
+                                n.thread_id.clone().unwrap_or_else(|| n.channel_id.clone()),
+                                n.message_id.clone(),
+                            )
+                        });
+                    if let Some((was_unread, seen_at, space_id, target_channel_id, message_id)) =
+                        target
+                    {
+                        if was_unread {
+                            state.unread_notifications =
+                                state.unread_notifications.saturating_sub(1);
+                            if state.auth_status == AuthStatus::SignedIn {
+                                if let Some(ts) = seen_at.filter(|s| !s.trim().is_empty()) {
+                                    extra_bg_jobs.push(BgJob::MarkNotificationsSeen { seen_at: ts });
+                                }
+                            }
+                        }
+                        bg_job = state.switch_to_channel(
+                            space_id,
+                            target_channel_id,
+                            &self.demo_client,
+                            &self.local_store,
+                        );
+                        if let Some(msg_id) = message_id {
+                            if state.messages.iter().any(|m| m.id == msg_id) {
+                                state.scroll_to_message_id = Some(msg_id);
+                                state.scroll_to_message_seq += 1;
+                            }
+                        }
+                        state.commit_snapshot();
+                        let cache = state.to_workspace_cache();
+                        let _ = self.local_store.save_workspace_cache(&cache);
+                        notify_gpui = true;
+                    }
+                }
                 HostEvent::RefreshChannel => {
                     if state.auth_status != AuthStatus::Demo {
                         if let Some(space) = state.active_space().cloned() {
@@ -3520,6 +4002,650 @@ impl ColaStore {
                 }
                 HostEvent::OpenSpaceInfoSheet { space_id } => {
                     state.present_space_info_sheet(&space_id);
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::OpenSpaceAdminSheet { space_id } => {
+                    if state.auth_status == AuthStatus::Demo {
+                        state.seed_demo_admin_if_needed(&space_id, &self.demo_client);
+                    }
+                    let should_load = state.auth_status == AuthStatus::SignedIn;
+                    state.admin_loading = should_load;
+                    state.admin_error = None;
+                    if let Some(payload) = state.build_space_admin_payload(&space_id) {
+                        state.sheet_seq += 1;
+                        let id = format!("sheet-admin-{}", state.sheet_seq);
+                        let detent = SheetDetent::Large;
+                        state.active_sheet = Some(ActiveSheetSnapshot {
+                            id: id.clone(),
+                            detent,
+                            payload: payload.clone(),
+                        });
+                        state.pending_actions.push(UiAction::TriggerHaptic {
+                            kind: HapticKind::Selection,
+                        });
+                        state.pending_actions.push(UiAction::PresentSheet {
+                            id,
+                            detent,
+                            payload,
+                        });
+                        if should_load {
+                            if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                                bg_job = Some(BgJob::LoadSpaceAdmin { space });
+                            }
+                        }
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::UpdateSpaceSettings {
+                    space_id,
+                    name,
+                    description,
+                    requires_approval_to_join,
+                    link_embeds,
+                } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(sp) = state.spaces.iter_mut().find(|s| s.id == space_id) {
+                            let clean_name = name.trim();
+                            if !clean_name.is_empty() {
+                                sp.name = clean_name.to_string();
+                            }
+                            sp.description = description.trim().to_string();
+                            sp.requires_approval_to_join = requires_approval_to_join;
+                            sp.link_embeds = link_embeds;
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                        state.pending_actions.push(UiAction::TriggerHaptic {
+                            kind: HapticKind::Success,
+                        });
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::UpdateSpaceSettings {
+                            space,
+                            name,
+                            description,
+                            requires_approval_to_join,
+                            link_embeds,
+                        });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::CreateChannel {
+                    space_id,
+                    name,
+                    kind,
+                    category_rkey,
+                    description,
+                } => {
+                    let ch_kind = if kind.eq_ignore_ascii_case("voice") {
+                        ChannelKind::Voice
+                    } else {
+                        ChannelKind::Text
+                    };
+                    let clean_name = name.trim().to_string();
+                    if !clean_name.is_empty() {
+                        state.admin_error = None;
+                        if state.auth_status == AuthStatus::Demo {
+                            let cat_name = category_rkey.as_deref().and_then(|rk| {
+                                state
+                                    .categories_by_space
+                                    .get(&space_id)
+                                    .and_then(|list| list.iter().find(|c| c.rkey == rk))
+                                    .map(|c| c.name.clone())
+                            });
+                            let new_id = format!("chan-demo-{}", state.version + 1);
+                            let entry = state.channels_by_space.entry(space_id.clone()).or_default();
+                            let pos = entry.len() as i32;
+                            entry.push(Channel {
+                                id: new_id,
+                                space_id: space_id.clone(),
+                                name: clean_name,
+                                topic: description.unwrap_or_default().trim().to_string(),
+                                kind: ch_kind,
+                                can_post: true,
+                                category_id: category_rkey.filter(|s| !s.trim().is_empty()),
+                                category_name: cat_name,
+                                category_order: 0,
+                                position: pos,
+                            });
+                            state.refresh_open_admin_sheet(&space_id);
+                        } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                            state.admin_busy = true;
+                            state.refresh_open_admin_sheet(&space_id);
+                            bg_job = Some(BgJob::CreateChannel {
+                                space,
+                                name: clean_name,
+                                kind: ch_kind,
+                                category_rkey,
+                                description,
+                            });
+                        }
+                        state.commit_snapshot();
+                        notify_gpui = true;
+                    }
+                }
+                HostEvent::UpdateChannel {
+                    space_id,
+                    channel_id,
+                    name,
+                    description,
+                    category_rkey,
+                    remove_category,
+                } => {
+                    let clean_name = name.trim().to_string();
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        let cat_name = if remove_category {
+                            None
+                        } else {
+                            category_rkey.as_deref().and_then(|rk| {
+                                state
+                                    .categories_by_space
+                                    .get(&space_id)
+                                    .and_then(|list| list.iter().find(|c| c.rkey == rk))
+                                    .map(|c| c.name.clone())
+                            })
+                        };
+                        if let Some(chs) = state.channels_by_space.get_mut(&space_id) {
+                            if let Some(ch) = chs.iter_mut().find(|c| c.id == channel_id) {
+                                if !clean_name.is_empty() {
+                                    ch.name = clean_name;
+                                }
+                                if let Some(desc) = description {
+                                    ch.topic = desc.trim().to_string();
+                                }
+                                if remove_category {
+                                    ch.category_id = None;
+                                    ch.category_name = None;
+                                } else if category_rkey.is_some() {
+                                    ch.category_id = category_rkey.filter(|s| !s.trim().is_empty());
+                                    ch.category_name = cat_name;
+                                }
+                            }
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::UpdateChannel {
+                            space,
+                            channel_id,
+                            name: (!clean_name.is_empty()).then_some(clean_name),
+                            description,
+                            category_rkey,
+                            remove_category,
+                        });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::DeleteChannel {
+                    space_id,
+                    channel_id,
+                } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(chs) = state.channels_by_space.get_mut(&space_id) {
+                            chs.retain(|c| c.id != channel_id);
+                        }
+                        if state.active_channel_id == channel_id {
+                            if let Some(next_ch) = state
+                                .channels_by_space
+                                .get(&space_id)
+                                .and_then(|chs| chs.first())
+                                .map(|c| c.id.clone())
+                            {
+                                state.active_channel_id = next_ch;
+                            }
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::DeleteChannel { space, channel_id });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::CreateCategory { space_id, name } => {
+                    let clean_name = name.trim().to_string();
+                    if !clean_name.is_empty() {
+                        state.admin_error = None;
+                        if state.auth_status == AuthStatus::Demo {
+                            let next_ver = state.version + 1;
+                            let entry = state.categories_by_space.entry(space_id.clone()).or_default();
+                            let pos = entry.len() as i32;
+                            entry.push(SpaceCategory {
+                                rkey: format!("cat-demo-{next_ver}"),
+                                name: clean_name,
+                                position: pos,
+                            });
+                            state.refresh_open_admin_sheet(&space_id);
+                        } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                            state.admin_busy = true;
+                            state.refresh_open_admin_sheet(&space_id);
+                            bg_job = Some(BgJob::CreateCategory {
+                                space,
+                                name: clean_name,
+                            });
+                        }
+                        state.commit_snapshot();
+                        notify_gpui = true;
+                    }
+                }
+                HostEvent::UpdateCategory {
+                    space_id,
+                    category_rkey,
+                    name,
+                } => {
+                    let clean_name = name.trim().to_string();
+                    if !clean_name.is_empty() {
+                        state.admin_error = None;
+                        if state.auth_status == AuthStatus::Demo {
+                            if let Some(cats) = state.categories_by_space.get_mut(&space_id) {
+                                if let Some(cat) = cats.iter_mut().find(|c| c.rkey == category_rkey) {
+                                    cat.name = clean_name.clone();
+                                }
+                            }
+                            if let Some(chs) = state.channels_by_space.get_mut(&space_id) {
+                                for ch in chs.iter_mut() {
+                                    if ch.category_id.as_deref() == Some(category_rkey.as_str()) {
+                                        ch.category_name = Some(clean_name.clone());
+                                    }
+                                }
+                            }
+                            state.refresh_open_admin_sheet(&space_id);
+                        } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                            state.admin_busy = true;
+                            state.refresh_open_admin_sheet(&space_id);
+                            bg_job = Some(BgJob::UpdateCategory {
+                                space,
+                                category_rkey,
+                                name: clean_name,
+                            });
+                        }
+                        state.commit_snapshot();
+                        notify_gpui = true;
+                    }
+                }
+                HostEvent::DeleteCategory {
+                    space_id,
+                    category_rkey,
+                } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(cats) = state.categories_by_space.get_mut(&space_id) {
+                            cats.retain(|c| c.rkey != category_rkey);
+                        }
+                        if let Some(chs) = state.channels_by_space.get_mut(&space_id) {
+                            for ch in chs.iter_mut() {
+                                if ch.category_id.as_deref() == Some(category_rkey.as_str()) {
+                                    ch.category_id = None;
+                                    ch.category_name = None;
+                                }
+                            }
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::DeleteCategory {
+                            space,
+                            category_rkey,
+                        });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::DeleteInvitation { space_id, code } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(invs) = state.invitations_by_space.get_mut(&space_id) {
+                            invs.retain(|i| i.code != code);
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::DeleteInvitation { space, code });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::KickMember {
+                    space_id,
+                    did,
+                    reason,
+                } => {
+                    if did != state.session.did() {
+                        state.admin_error = None;
+                        if state.auth_status == AuthStatus::Demo {
+                            let name = state
+                                .members_by_space
+                                .get(&space_id)
+                                .and_then(|ms| ms.iter().find(|m| m.did == did))
+                                .map(|m| m.display_name.clone())
+                                .unwrap_or_else(|| did.clone());
+                            if let Some(ms) = state.members_by_space.get_mut(&space_id) {
+                                ms.retain(|m| m.did != did);
+                            }
+                            let next_ver = state.version + 1;
+                            let my_did = state.session.did().to_string();
+                            state.mod_log_by_space.entry(space_id.clone()).or_default().insert(
+                                0,
+                                ModerationLogEntry {
+                                    rkey: format!("mod-{next_ver}"),
+                                    action: "kick".to_string(),
+                                    subject_did: did,
+                                    subject_name: name,
+                                    reason: reason.filter(|s| !s.trim().is_empty()),
+                                    created_by: my_did,
+                                    created_at: utc_now_iso(),
+                                },
+                            );
+                            state.refresh_open_admin_sheet(&space_id);
+                            state.pending_actions.push(UiAction::TriggerHaptic {
+                                kind: HapticKind::Success,
+                            });
+                        } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                            state.admin_busy = true;
+                            bg_job = Some(BgJob::KickMember { space, did, reason });
+                        }
+                        state.commit_snapshot();
+                        notify_gpui = true;
+                    }
+                }
+                HostEvent::BanMember {
+                    space_id,
+                    did,
+                    reason,
+                    hide_messages,
+                } => {
+                    if did != state.session.did() {
+                        state.admin_error = None;
+                        if state.auth_status == AuthStatus::Demo {
+                            let member = state
+                                .members_by_space
+                                .get(&space_id)
+                                .and_then(|ms| ms.iter().find(|m| m.did == did))
+                                .cloned();
+                            if let Some(ms) = state.members_by_space.get_mut(&space_id) {
+                                ms.retain(|m| m.did != did);
+                            }
+                            let name = member
+                                .as_ref()
+                                .map(|m| m.display_name.clone())
+                                .unwrap_or_else(|| did.clone());
+                            let next_ver = state.version + 1;
+                            let my_did = state.session.did().to_string();
+                            state.bans_by_space.entry(space_id.clone()).or_default().insert(
+                                0,
+                                BannedMember {
+                                    did: did.clone(),
+                                    handle: member
+                                        .as_ref()
+                                        .map(|m| m.handle.clone())
+                                        .unwrap_or_default(),
+                                    display_name: name.clone(),
+                                    avatar_url: member.and_then(|m| m.avatar_url),
+                                    reason: reason.clone().filter(|s| !s.trim().is_empty()),
+                                    banned_by: my_did.clone(),
+                                    banned_at: utc_now_iso(),
+                                },
+                            );
+                            state.mod_log_by_space.entry(space_id.clone()).or_default().insert(
+                                0,
+                                ModerationLogEntry {
+                                    rkey: format!("mod-{next_ver}"),
+                                    action: "ban".to_string(),
+                                    subject_did: did,
+                                    subject_name: name,
+                                    reason: reason.filter(|s| !s.trim().is_empty()),
+                                    created_by: my_did,
+                                    created_at: utc_now_iso(),
+                                },
+                            );
+                            state.refresh_open_admin_sheet(&space_id);
+                            state.pending_actions.push(UiAction::TriggerHaptic {
+                                kind: HapticKind::Success,
+                            });
+                        } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                            state.admin_busy = true;
+                            bg_job = Some(BgJob::BanMember {
+                                space,
+                                did,
+                                reason,
+                                hide_messages,
+                            });
+                        }
+                        state.commit_snapshot();
+                        notify_gpui = true;
+                    }
+                }
+                HostEvent::UnbanMember {
+                    space_id,
+                    did,
+                    reason,
+                } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        let name = state
+                            .bans_by_space
+                            .get(&space_id)
+                            .and_then(|bs| bs.iter().find(|b| b.did == did))
+                            .map(|b| b.display_name.clone())
+                            .unwrap_or_else(|| did.clone());
+                        if let Some(bs) = state.bans_by_space.get_mut(&space_id) {
+                            bs.retain(|b| b.did != did);
+                        }
+                        let next_ver = state.version + 1;
+                        let my_did = state.session.did().to_string();
+                        state.mod_log_by_space.entry(space_id.clone()).or_default().insert(
+                            0,
+                            ModerationLogEntry {
+                                rkey: format!("mod-{next_ver}"),
+                                action: "unban".to_string(),
+                                subject_did: did,
+                                subject_name: name,
+                                reason: reason.filter(|s| !s.trim().is_empty()),
+                                created_by: my_did,
+                                created_at: utc_now_iso(),
+                            },
+                        );
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::UnbanMember { space, did, reason });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::CreateRole {
+                    space_id,
+                    name,
+                    color,
+                    permissions,
+                    hoisted,
+                    mentionable,
+                } => {
+                    let clean_name = name.trim().to_string();
+                    if !clean_name.is_empty() {
+                        state.admin_error = None;
+                        if state.auth_status == AuthStatus::Demo {
+                            let next_ver = state.version + 1;
+                            let entry = state.roles_by_space.entry(space_id.clone()).or_default();
+                            entry.push(SpaceRole {
+                                rkey: format!("role-demo-{next_ver}"),
+                                name: clean_name,
+                                color: color.filter(|s| !s.trim().is_empty()),
+                                permissions,
+                                position: 10,
+                                hoisted,
+                                mentionable,
+                                protected: false,
+                                is_default: false,
+                                member_count: 0,
+                            });
+                            state.refresh_open_admin_sheet(&space_id);
+                        } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                            state.admin_busy = true;
+                            state.refresh_open_admin_sheet(&space_id);
+                            bg_job = Some(BgJob::CreateRole {
+                                space,
+                                name: clean_name,
+                                color,
+                                permissions,
+                                hoisted,
+                                mentionable,
+                            });
+                        }
+                        state.commit_snapshot();
+                        notify_gpui = true;
+                    }
+                }
+                HostEvent::UpdateRole {
+                    space_id,
+                    role_rkey,
+                    name,
+                    color,
+                    permissions,
+                    hoisted,
+                    mentionable,
+                } => {
+                    let clean_name = name.trim().to_string();
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(roles) = state.roles_by_space.get_mut(&space_id) {
+                            if let Some(r) = roles.iter_mut().find(|r| r.rkey == role_rkey) {
+                                if !clean_name.is_empty() {
+                                    r.name = clean_name;
+                                }
+                                r.color = color.filter(|s| !s.trim().is_empty());
+                                r.permissions = permissions;
+                                r.hoisted = hoisted;
+                                r.mentionable = mentionable;
+                            }
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::UpdateRole {
+                            space,
+                            role_rkey,
+                            name: (!clean_name.is_empty()).then_some(clean_name),
+                            color,
+                            permissions,
+                            hoisted,
+                            mentionable,
+                        });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::DeleteRole {
+                    space_id,
+                    role_rkey,
+                } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(roles) = state.roles_by_space.get_mut(&space_id) {
+                            roles.retain(|r| r.rkey != role_rkey || r.protected || r.is_default);
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::DeleteRole { space, role_rkey });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::SetMemberRoles {
+                    space_id,
+                    did,
+                    roles,
+                } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(ms) = state.members_by_space.get_mut(&space_id) {
+                            if let Some(m) = ms.iter_mut().find(|m| m.did == did) {
+                                m.roles = roles.clone();
+                            }
+                        }
+                        if let Some(active) = state.active_sheet.as_mut() {
+                            if let SheetPayload::UserProfile {
+                                did: pdid,
+                                member_roles,
+                                ..
+                            } = &mut active.payload
+                            {
+                                if *pdid == did {
+                                    *member_roles = roles;
+                                }
+                            }
+                        }
+                        state.pending_actions.push(UiAction::TriggerHaptic {
+                            kind: HapticKind::Success,
+                        });
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        bg_job = Some(BgJob::SetMemberRoles { space, did, roles });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::ApproveApplication { space_id, did } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        let app = state
+                            .applications_by_space
+                            .get(&space_id)
+                            .and_then(|list| list.iter().find(|a| a.did == did))
+                            .cloned();
+                        if let Some(list) = state.applications_by_space.get_mut(&space_id) {
+                            list.retain(|a| a.did != did);
+                        }
+                        if let Some(a) = app {
+                            state.members_by_space.entry(space_id.clone()).or_default().push(
+                                MemberProfile {
+                                    did: a.did,
+                                    handle: a.handle,
+                                    display_name: a.display_name,
+                                    avatar_url: a.avatar_url,
+                                    avatar_color: color_from_did(&did),
+                                    online_state: "online".to_string(),
+                                    is_bot: false,
+                                    roles: vec!["members".to_string()],
+                                },
+                            );
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::ApproveApplication { space, did });
+                    }
+                    state.commit_snapshot();
+                    notify_gpui = true;
+                }
+                HostEvent::DismissApplication { space_id, did } => {
+                    state.admin_error = None;
+                    if state.auth_status == AuthStatus::Demo {
+                        if let Some(list) = state.applications_by_space.get_mut(&space_id) {
+                            list.retain(|a| a.did != did);
+                        }
+                        state.refresh_open_admin_sheet(&space_id);
+                    } else if let Some(space) = state.spaces.iter().find(|s| s.id == space_id).cloned() {
+                        state.admin_busy = true;
+                        state.refresh_open_admin_sheet(&space_id);
+                        bg_job = Some(BgJob::DismissApplication { space, did });
+                    }
                     state.commit_snapshot();
                     notify_gpui = true;
                 }
@@ -5012,6 +6138,9 @@ impl ColaStore {
         if let Some(job) = bg_job {
             self.run_bg_job(job);
         }
+        for job in extra_bg_jobs {
+            self.run_bg_job(job);
+        }
         update
     }
 
@@ -6035,6 +7164,776 @@ impl ColaStore {
     fn run_bg_job(self: &Arc<Self>, job: BgJob) {
         let store = Arc::clone(self);
         match job {
+            BgJob::LoadNotifications { cursor } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    store.inner.lock().is_loading_notifications = false;
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let is_initial = cursor.is_none();
+                    let page_res = client.list_notifications(50, cursor.as_deref());
+                    if let Ok(ref page) = page_res {
+                        hydrate_missing_emojis_for_facets(
+                            &client,
+                            &store,
+                            page.notifications.iter().flat_map(|n| n.facets.iter()),
+                            std::iter::empty(),
+                        );
+                    }
+                    let count_res = if is_initial {
+                        client.get_unread_notification_count().ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.is_loading_notifications = false;
+                        if let Ok(page) = page_res {
+                            if is_initial {
+                                state.notifications = page.notifications;
+                            } else {
+                                let mut seen: HashSet<String> =
+                                    state.notifications.iter().map(|n| n.id.clone()).collect();
+                                for n in page.notifications {
+                                    if seen.insert(n.id.clone()) {
+                                        state.notifications.push(n);
+                                    }
+                                }
+                            }
+                            state.notifications_cursor = page.cursor;
+                            if let Some(count) = count_res {
+                                state.unread_notifications = count;
+                            } else if is_initial {
+                                state.unread_notifications = state
+                                    .notifications
+                                    .iter()
+                                    .filter(|n| n.seen_at.is_none())
+                                    .count() as u32;
+                            }
+                        }
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                    store.queue_media_for_snapshot();
+                });
+            }
+            BgJob::MarkNotificationsSeen { seen_at } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    if let Ok(unread) = client.mark_notifications_seen(&seen_at) {
+                        let mut state = store.inner.lock();
+                        state.unread_notifications = unread;
+                        state.commit_snapshot();
+                        store.wake_host();
+                    }
+                });
+            }
+            BgJob::ClearNotifications { cleared_at } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    if let Ok(unread) = client.clear_notifications(&cleared_at) {
+                        let mut state = store.inner.lock();
+                        state.unread_notifications = unread;
+                        state.commit_snapshot();
+                        store.wake_host();
+                    }
+                });
+            }
+            BgJob::LoadSpaceAdmin { space } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    store.inner.lock().admin_loading = false;
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let sid = space.id.clone();
+                    let app = space.managing_app.clone();
+                    let categories = if space.has_permission("category.create")
+                        || space.has_permission("category.update")
+                        || space.has_permission("category.delete")
+                        || space.has_permission("channel.create")
+                        || space.has_permission("channel.update")
+                    {
+                        client.list_categories(&sid, &app).ok()
+                    } else {
+                        None
+                    };
+                    let channels = client.list_channels(&sid, &app).ok();
+                    let invitations = if space.has_permission("invitation.create")
+                        || space.has_permission("invitation.delete")
+                    {
+                        client.list_invitations(&sid, &app).ok()
+                    } else {
+                        None
+                    };
+                    let roles = if space.has_permission("role.manage") {
+                        client.list_roles(&sid, &app).ok()
+                    } else {
+                        None
+                    };
+                    let bans = if space.has_permission("member.ban")
+                        || space.has_permission("member.unban")
+                    {
+                        client.list_bans(&sid, &app).ok()
+                    } else {
+                        None
+                    };
+                    let mod_log = if space.has_permission("moderation.viewLog") {
+                        client.list_moderation_log(&sid, &app).ok()
+                    } else {
+                        None
+                    };
+                    let applications = if space.has_permission("approval.manage") {
+                        client.list_applications(&sid, &app, false).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_loading = false;
+                        if let Some(c) = categories {
+                            state.categories_by_space.insert(sid.clone(), c);
+                        }
+                        if let Some(chs) = channels {
+                            state.channels_by_space.insert(sid.clone(), chs);
+                        }
+                        if let Some(i) = invitations {
+                            state.invitations_by_space.insert(sid.clone(), i);
+                        }
+                        if let Some(r) = roles {
+                            state.roles_by_space.insert(sid.clone(), r);
+                        }
+                        if let Some(b) = bans {
+                            state.bans_by_space.insert(sid.clone(), b);
+                        }
+                        if let Some(l) = mod_log {
+                            state.mod_log_by_space.insert(sid.clone(), l);
+                        }
+                        if let Some(a) = applications {
+                            state.applications_by_space.insert(sid.clone(), a);
+                        }
+                        state.refresh_open_admin_sheet(&sid);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::UpdateSpaceSettings {
+                space,
+                name,
+                description,
+                requires_approval_to_join,
+                link_embeds,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.update_community(
+                        &space.id,
+                        &space.managing_app,
+                        Some(name.trim()).filter(|s| !s.is_empty()),
+                        Some(description.trim()),
+                        Some(requires_approval_to_join),
+                        Some(link_embeds),
+                    );
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(updated) => {
+                                if let Some(sp) = state.spaces.iter_mut().find(|s| s.id == space.id) {
+                                    sp.name = updated.name;
+                                    sp.description = updated.description;
+                                    sp.requires_approval_to_join = updated.requires_approval_to_join;
+                                    sp.link_embeds = updated.link_embeds;
+                                }
+                                state.pending_actions.push(UiAction::TriggerHaptic {
+                                    kind: HapticKind::Success,
+                                });
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::CreateChannel {
+                space,
+                name,
+                kind,
+                category_rkey,
+                description,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.create_channel(
+                        &space.id,
+                        &space.managing_app,
+                        &name,
+                        kind,
+                        category_rkey.as_deref(),
+                        description.as_deref(),
+                    );
+                    let refreshed = if res.is_ok() {
+                        client.list_channels(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(_) => {
+                                if let Some(chs) = refreshed {
+                                    state.channels_by_space.insert(space.id.clone(), chs);
+                                }
+                                state.pending_actions.push(UiAction::TriggerHaptic {
+                                    kind: HapticKind::Success,
+                                });
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::UpdateChannel {
+                space,
+                channel_id,
+                name,
+                description,
+                category_rkey,
+                remove_category,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.update_channel(
+                        &channel_id,
+                        &space.managing_app,
+                        name.as_deref(),
+                        description.as_deref(),
+                        category_rkey.as_deref(),
+                        remove_category,
+                    );
+                    let refreshed = if res.is_ok() {
+                        client.list_channels(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(_) => {
+                                if let Some(chs) = refreshed {
+                                    state.channels_by_space.insert(space.id.clone(), chs);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::DeleteChannel { space, channel_id } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.delete_channel(&channel_id, &space.managing_app);
+                    let refreshed = if res.is_ok() {
+                        client.list_channels(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(chs) = refreshed {
+                                    state.channels_by_space.insert(space.id.clone(), chs);
+                                } else if let Some(chs) = state.channels_by_space.get_mut(&space.id) {
+                                    chs.retain(|c| c.id != channel_id);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::CreateCategory { space, name } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.create_category(&space.id, &space.managing_app, &name);
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(cat) => state
+                                .categories_by_space
+                                .entry(space.id.clone())
+                                .or_default()
+                                .push(cat),
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::UpdateCategory {
+                space,
+                category_rkey,
+                name,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.update_category(
+                        &space.id,
+                        &space.managing_app,
+                        &category_rkey,
+                        &name,
+                    );
+                    let refreshed = if res.is_ok() {
+                        client.list_channels(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(updated) => {
+                                if let Some(cats) = state.categories_by_space.get_mut(&space.id) {
+                                    if let Some(c) = cats.iter_mut().find(|c| c.rkey == category_rkey) {
+                                        *c = updated;
+                                    }
+                                }
+                                if let Some(chs) = refreshed {
+                                    state.channels_by_space.insert(space.id.clone(), chs);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::DeleteCategory {
+                space,
+                category_rkey,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.delete_category(&space.id, &space.managing_app, &category_rkey);
+                    let refreshed = if res.is_ok() {
+                        client.list_channels(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(cats) = state.categories_by_space.get_mut(&space.id) {
+                                    cats.retain(|c| c.rkey != category_rkey);
+                                }
+                                if let Some(chs) = refreshed {
+                                    state.channels_by_space.insert(space.id.clone(), chs);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::DeleteInvitation { space, code } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.delete_invitation(&space.id, &space.managing_app, &code);
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(invs) = state.invitations_by_space.get_mut(&space.id) {
+                                    invs.retain(|i| i.code != code);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::KickMember { space, did, reason } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.kick_member(
+                        &space.id,
+                        &space.managing_app,
+                        &did,
+                        reason.as_deref(),
+                    );
+                    let log_refreshed = if res.is_ok() && space.has_permission("moderation.viewLog") {
+                        client.list_moderation_log(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(ms) = state.members_by_space.get_mut(&space.id) {
+                                    ms.retain(|m| m.did != did);
+                                }
+                                if let Some(l) = log_refreshed {
+                                    state.mod_log_by_space.insert(space.id.clone(), l);
+                                }
+                                state.pending_actions.push(UiAction::TriggerHaptic {
+                                    kind: HapticKind::Success,
+                                });
+                            }
+                            Err(err) => {
+                                state.admin_error = Some(err.to_string());
+                                state.feed_banner = Some(format!("Kick failed: {err}"));
+                            }
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::BanMember {
+                space,
+                did,
+                reason,
+                hide_messages,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.ban_member(
+                        &space.id,
+                        &space.managing_app,
+                        &did,
+                        reason.as_deref(),
+                        hide_messages.as_deref(),
+                    );
+                    let bans_refreshed = if res.is_ok() {
+                        client.list_bans(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    let log_refreshed = if res.is_ok() && space.has_permission("moderation.viewLog") {
+                        client.list_moderation_log(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(ms) = state.members_by_space.get_mut(&space.id) {
+                                    ms.retain(|m| m.did != did);
+                                }
+                                if let Some(b) = bans_refreshed {
+                                    state.bans_by_space.insert(space.id.clone(), b);
+                                }
+                                if let Some(l) = log_refreshed {
+                                    state.mod_log_by_space.insert(space.id.clone(), l);
+                                }
+                                state.pending_actions.push(UiAction::TriggerHaptic {
+                                    kind: HapticKind::Success,
+                                });
+                            }
+                            Err(err) => {
+                                state.admin_error = Some(err.to_string());
+                                state.feed_banner = Some(format!("Ban failed: {err}"));
+                            }
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::UnbanMember { space, did, reason } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.unban_member(
+                        &space.id,
+                        &space.managing_app,
+                        &did,
+                        reason.as_deref(),
+                    );
+                    let log_refreshed = if res.is_ok() && space.has_permission("moderation.viewLog") {
+                        client.list_moderation_log(&space.id, &space.managing_app).ok()
+                    } else {
+                        None
+                    };
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(bs) = state.bans_by_space.get_mut(&space.id) {
+                                    bs.retain(|b| b.did != did);
+                                }
+                                if let Some(l) = log_refreshed {
+                                    state.mod_log_by_space.insert(space.id.clone(), l);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::CreateRole {
+                space,
+                name,
+                color,
+                permissions,
+                hoisted,
+                mentionable,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.create_role(
+                        &space.id,
+                        &space.managing_app,
+                        &name,
+                        color.as_deref(),
+                        &permissions,
+                        hoisted,
+                        mentionable,
+                    );
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(role) => state
+                                .roles_by_space
+                                .entry(space.id.clone())
+                                .or_default()
+                                .push(role),
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::UpdateRole {
+                space,
+                role_rkey,
+                name,
+                color,
+                permissions,
+                hoisted,
+                mentionable,
+            } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.update_role(
+                        &space.id,
+                        &space.managing_app,
+                        &role_rkey,
+                        name.as_deref(),
+                        color.as_deref(),
+                        Some(&permissions),
+                        Some(hoisted),
+                        Some(mentionable),
+                    );
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(role) => {
+                                if let Some(list) = state.roles_by_space.get_mut(&space.id) {
+                                    if let Some(slot) = list.iter_mut().find(|r| r.rkey == role_rkey) {
+                                        *slot = role;
+                                    }
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::DeleteRole { space, role_rkey } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.delete_role(&space.id, &space.managing_app, &role_rkey);
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(list) = state.roles_by_space.get_mut(&space.id) {
+                                    list.retain(|r| r.rkey != role_rkey);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::SetMemberRoles { space, did, roles } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.set_member_roles(
+                        &space.id,
+                        &space.managing_app,
+                        &did,
+                        &roles,
+                    );
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(updated_roles) => {
+                                if let Some(ms) = state.members_by_space.get_mut(&space.id) {
+                                    if let Some(m) = ms.iter_mut().find(|m| m.did == did) {
+                                        m.roles = updated_roles.clone();
+                                    }
+                                }
+                                if let Some(active) = state.active_sheet.as_mut() {
+                                    if let SheetPayload::UserProfile {
+                                        did: pdid,
+                                        member_roles,
+                                        ..
+                                    } = &mut active.payload
+                                    {
+                                        if *pdid == did {
+                                            *member_roles = updated_roles;
+                                        }
+                                    }
+                                }
+                                state.pending_actions.push(UiAction::TriggerHaptic {
+                                    kind: HapticKind::Success,
+                                });
+                            }
+                            Err(err) => {
+                                state.admin_error = Some(err.to_string());
+                                state.feed_banner = Some(format!("Role update failed: {err}"));
+                            }
+                        }
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::ApproveApplication { space, did } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.approve_application(&space.id, &space.managing_app, &did);
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(list) = state.applications_by_space.get_mut(&space.id) {
+                                    list.retain(|a| a.did != did);
+                                }
+                                state.pending_actions.push(UiAction::TriggerHaptic {
+                                    kind: HapticKind::Success,
+                                });
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
+            BgJob::DismissApplication { space, did } => {
+                let Some(client) = store.live_client.lock().clone() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = client.dismiss_application(&space.id, &space.managing_app, &did);
+                    {
+                        let mut state = store.inner.lock();
+                        state.admin_busy = false;
+                        match res {
+                            Ok(()) => {
+                                if let Some(list) = state.applications_by_space.get_mut(&space.id) {
+                                    list.retain(|a| a.did != did);
+                                }
+                            }
+                            Err(err) => state.admin_error = Some(err.to_string()),
+                        }
+                        state.refresh_open_admin_sheet(&space.id);
+                        state.commit_snapshot();
+                    }
+                    store.wake_both();
+                });
+            }
             BgJob::SignOut => {
                 store.live_sync_gen.fetch_add(1, Ordering::AcqRel);
                 if let Some(mut handle) = store.live_sync.lock().take() {
@@ -6275,7 +8174,7 @@ impl ColaStore {
                             hydrate_missing_emojis(&client, &store, &messages);
                             discover_packs_from_messages(&client, &store, &messages);
                             let active_ch_id = target_ch_id.unwrap_or_default();
-                            let workspace_to_save = {
+                            let (workspace_to_save, read_job) = {
                                 let mut state = store.inner.lock();
                                 if !active_ch_id.is_empty() {
                                     state.cache_channel_messages(
@@ -6317,15 +8216,22 @@ impl ColaStore {
                                         .space_packs
                                         .insert(space.id.clone(), fetched_space_packs);
                                 }
+                                let mut rj = None;
                                 if state.active_space_id == space.id {
                                     state.active_channel_id = active_ch_id.clone();
                                     state.messages = messages.clone();
                                     state.is_loading_messages = false;
                                     state.scroll_to_bottom_seq += 1;
+                                    if !active_ch_id.is_empty() {
+                                        rj = state.mark_channel_read(&active_ch_id);
+                                    }
                                 }
                                 state.commit_snapshot();
-                                state.to_workspace_cache()
+                                (state.to_workspace_cache(), rj)
                             };
+                            if let Some(job) = read_job {
+                                Self::run_bg_job(&store, job);
+                            }
                             if !active_ch_id.is_empty() {
                                 let _ = store.local_store.save_messages(&active_ch_id, &messages);
                             }
@@ -6588,21 +8494,25 @@ impl ColaStore {
                             let next_cursor = page.cursor;
                             hydrate_missing_emojis(&client, &store, &messages);
                             discover_packs_from_messages(&client, &store, &messages);
-                            let workspace_to_save = {
+                            let (workspace_to_save, read_job) = {
                                 let mut state = store.inner.lock();
                                 state.cache_channel_messages(channel_id.clone(), messages.clone());
                                 state
                                     .next_cursor_by_channel
                                     .insert(channel_id.clone(), next_cursor);
+                                let mut rj = None;
                                 if state.active_channel_id == channel_id {
                                     state.messages = messages.clone();
                                     state.is_loading_messages = false;
                                     state.scroll_to_bottom_seq += 1;
-                                    let _ = state.mark_channel_read(&channel_id);
+                                    rj = state.mark_channel_read(&channel_id);
                                 }
                                 state.commit_snapshot();
-                                state.to_workspace_cache()
+                                (state.to_workspace_cache(), rj)
                             };
+                            if let Some(job) = read_job {
+                                Self::run_bg_job(&store, job);
+                            }
                             let _ = store.local_store.save_messages(&channel_id, &messages);
                             let _ = store.local_store.save_workspace_cache(&workspace_to_save);
                             store.wake_both();
@@ -6773,9 +8683,25 @@ impl ColaStore {
                 };
                 std::thread::spawn(move || {
                     let res = client.get_actor_profile(&did);
+                    let space_for_roles = {
+                        let state = store.inner.lock();
+                        state
+                            .active_space()
+                            .filter(|s| {
+                                s.has_permission("role.manage")
+                                    && !state.roles_by_space.contains_key(&s.id)
+                            })
+                            .cloned()
+                    };
+                    let fetched_roles = space_for_roles
+                        .as_ref()
+                        .and_then(|sp| client.list_roles(&sp.id, &sp.managing_app).ok());
                     let mut avatar_url = None;
                     {
                         let mut state = store.inner.lock();
+                        if let (Some(sp), Some(roles)) = (space_for_roles, fetched_roles) {
+                            state.roles_by_space.insert(sp.id, roles);
+                        }
                         if let Ok(profile) = res {
                             avatar_url = profile.avatar_url.clone();
                             state.profile_cache.insert(did.clone(), profile);
@@ -7036,6 +8962,10 @@ impl ColaStore {
                                         member_count: inv.member_count.saturating_add(1),
                                         icon_url: inv.community_icon_url.clone(),
                                         banner_url: None,
+                                        is_owner: false,
+                                        permissions: Vec::new(),
+                                        requires_approval_to_join: false,
+                                        link_embeds: true,
                                     })
                                 });
                             let (channels, first_msgs, first_cursor, first_ch_id) =
@@ -7891,7 +9821,7 @@ impl ColaStore {
                     hydrate_missing_emojis(&client, &store, &initial_messages);
                     discover_packs_from_messages(&client, &store, &initial_messages);
 
-                    let workspace_to_save = {
+                    let (workspace_to_save, read_job) = {
                         let mut state = store.inner.lock();
                         state.session = AuthSession::from_persisted(&updated_session);
                         state.auth_status = AuthStatus::SignedIn;
@@ -7958,9 +9888,17 @@ impl ColaStore {
                         state.feed_banner = banner;
                         state.connection_status = ConnectionStatus::Connected;
                         state.scroll_to_bottom_seq += 1;
+                        let rj = if !first_channel_id.is_empty() {
+                            state.mark_channel_read(&first_channel_id)
+                        } else {
+                            None
+                        };
                         state.commit_snapshot();
-                        state.to_workspace_cache()
+                        (state.to_workspace_cache(), rj)
                     };
+                    if let Some(job) = read_job {
+                        Self::run_bg_job(&store, job);
+                    }
                     if !first_channel_id.is_empty() {
                         let _ = store
                             .local_store
@@ -7980,7 +9918,8 @@ impl ColaStore {
                             );
                         }
                     }
-                    Self::spawn_preload_workspace(store, client);
+                    Self::spawn_preload_workspace(Arc::clone(&store), Arc::clone(&client));
+                    Self::run_bg_job(&store, BgJob::LoadNotifications { cursor: None });
                 }
                 Err(err) => {
                     {
@@ -8248,6 +10187,7 @@ impl ColaStore {
                 let mut changed = false;
                 let mut needs_media = false;
                 let mut missing_emoji_msgs: Vec<Message> = Vec::new();
+                let mut read_job: Option<BgJob> = None;
                 {
                     let mut state = store_cb.inner.lock();
                     match update {
@@ -8319,7 +10259,7 @@ impl ColaStore {
                                     list.retain(|(d, _)| d != &message.author_did);
                                 }
                                 if state.near_bottom && message.author_did != state.session.did() {
-                                    let _ = state.mark_channel_read(&channel_id);
+                                    read_job = state.mark_channel_read(&channel_id);
                                 }
                                 state.scroll_to_bottom_seq += 1;
                                 state.commit_snapshot();
@@ -8613,6 +10553,9 @@ impl ColaStore {
                         }
                     }
                 }
+                if let Some(job) = read_job {
+                    Self::run_bg_job(&store_cb, job);
+                }
                 if !missing_emoji_msgs.is_empty() {
                     let s = Arc::clone(&store_cb);
                     let c = Arc::clone(&client_cb);
@@ -8819,6 +10762,111 @@ enum BgJob {
     SetStatus {
         status: StatusUpdateInput,
     },
+    LoadNotifications {
+        cursor: Option<String>,
+    },
+    MarkNotificationsSeen {
+        seen_at: String,
+    },
+    ClearNotifications {
+        cleared_at: String,
+    },
+    LoadSpaceAdmin {
+        space: Space,
+    },
+    UpdateSpaceSettings {
+        space: Space,
+        name: String,
+        description: String,
+        requires_approval_to_join: bool,
+        link_embeds: bool,
+    },
+    CreateChannel {
+        space: Space,
+        name: String,
+        kind: ChannelKind,
+        category_rkey: Option<String>,
+        description: Option<String>,
+    },
+    UpdateChannel {
+        space: Space,
+        channel_id: String,
+        name: Option<String>,
+        description: Option<String>,
+        category_rkey: Option<String>,
+        remove_category: bool,
+    },
+    DeleteChannel {
+        space: Space,
+        channel_id: String,
+    },
+    CreateCategory {
+        space: Space,
+        name: String,
+    },
+    UpdateCategory {
+        space: Space,
+        category_rkey: String,
+        name: String,
+    },
+    DeleteCategory {
+        space: Space,
+        category_rkey: String,
+    },
+    DeleteInvitation {
+        space: Space,
+        code: String,
+    },
+    KickMember {
+        space: Space,
+        did: String,
+        reason: Option<String>,
+    },
+    BanMember {
+        space: Space,
+        did: String,
+        reason: Option<String>,
+        hide_messages: Option<String>,
+    },
+    UnbanMember {
+        space: Space,
+        did: String,
+        reason: Option<String>,
+    },
+    CreateRole {
+        space: Space,
+        name: String,
+        color: Option<String>,
+        permissions: Vec<String>,
+        hoisted: bool,
+        mentionable: bool,
+    },
+    UpdateRole {
+        space: Space,
+        role_rkey: String,
+        name: Option<String>,
+        color: Option<String>,
+        permissions: Vec<String>,
+        hoisted: bool,
+        mentionable: bool,
+    },
+    DeleteRole {
+        space: Space,
+        role_rkey: String,
+    },
+    SetMemberRoles {
+        space: Space,
+        did: String,
+        roles: Vec<String>,
+    },
+    ApproveApplication {
+        space: Space,
+        did: String,
+    },
+    DismissApplication {
+        space: Space,
+        did: String,
+    },
     SignOut,
 }
 
@@ -8999,59 +11047,69 @@ fn hydrate_missing_emojis(
     store: &Arc<ColaStore>,
     messages: &[Message],
 ) {
+    hydrate_missing_emojis_for_facets(
+        client,
+        store,
+        messages.iter().flat_map(|m| m.facets.iter()),
+        messages
+            .iter()
+            .flat_map(|m| m.reactions.iter().filter_map(|rx| rx.custom_emoji_uri.as_deref())),
+    );
+}
+
+fn hydrate_missing_emojis_for_facets<'a>(
+    client: &ColibriClient,
+    store: &Arc<ColaStore>,
+    facets: impl Iterator<Item = &'a TextFacet>,
+    reaction_uris: impl Iterator<Item = &'a str>,
+) {
     let mut inline_entries: Vec<CustomEmoji> = Vec::new();
     let mut missing_uris: Vec<String> = Vec::new();
     {
         let state = store.inner.lock();
         let mut seen = HashSet::new();
-        for msg in messages {
-            for facet in &msg.facets {
-                for feat in &facet.features {
-                    if let FacetFeature::CustomEmoji {
-                        uri,
-                        cid,
-                        name,
-                        image_url,
-                    } = feat
-                    {
-                        if let Some(url) = image_url.as_ref().filter(|u| !u.is_empty()) {
-                            if !state.emoji_registry.contains_key(uri) && seen.insert(uri.clone()) {
-                                let clean_name = name
-                                    .clone()
-                                    .or_else(|| uri.rsplit('/').next().map(str::to_string))
-                                    .unwrap_or_else(|| "emoji".to_string());
-                                let shortcode = if clean_name.starts_with(':') {
-                                    clean_name.clone()
-                                } else {
-                                    format!(":{clean_name}:")
-                                };
-                                inline_entries.push(CustomEmoji {
-                                    uri: uri.clone(),
-                                    cid: cid.clone(),
-                                    owner_did: String::new(),
-                                    name: clean_name.trim_matches(':').to_string(),
-                                    shortcode,
-                                    image_url: Some(url.clone()),
-                                    alt: None,
-                                    fallback: None,
-                                    animated: false,
-                                    pack_name: None,
-                                });
-                            }
-                        } else if !state.emoji_registry.contains_key(uri)
-                            && seen.insert(uri.clone())
-                        {
-                            missing_uris.push(uri.clone());
+        for facet in facets {
+            for feat in &facet.features {
+                if let FacetFeature::CustomEmoji {
+                    uri,
+                    cid,
+                    name,
+                    image_url,
+                } = feat
+                {
+                    if let Some(url) = image_url.as_ref().filter(|u| !u.is_empty()) {
+                        if !state.emoji_registry.contains_key(uri) && seen.insert(uri.clone()) {
+                            let clean_name = name
+                                .clone()
+                                .or_else(|| uri.rsplit('/').next().map(str::to_string))
+                                .unwrap_or_else(|| "emoji".to_string());
+                            let shortcode = if clean_name.starts_with(':') {
+                                clean_name.clone()
+                            } else {
+                                format!(":{clean_name}:")
+                            };
+                            inline_entries.push(CustomEmoji {
+                                uri: uri.clone(),
+                                cid: cid.clone(),
+                                owner_did: String::new(),
+                                name: clean_name.trim_matches(':').to_string(),
+                                shortcode,
+                                image_url: Some(url.clone()),
+                                alt: None,
+                                fallback: None,
+                                animated: false,
+                                pack_name: None,
+                            });
                         }
-                    }
-                }
-            }
-            for rx in &msg.reactions {
-                if let Some(uri) = &rx.custom_emoji_uri {
-                    if !state.emoji_registry.contains_key(uri) && seen.insert(uri.clone()) {
+                    } else if !state.emoji_registry.contains_key(uri) && seen.insert(uri.clone()) {
                         missing_uris.push(uri.clone());
                     }
                 }
+            }
+        }
+        for uri in reaction_uris {
+            if !state.emoji_registry.contains_key(uri) && seen.insert(uri.to_string()) {
+                missing_uris.push(uri.to_string());
             }
         }
     }
@@ -9244,6 +11302,7 @@ fn flatten_facets(
                 mention_did,
                 custom_emoji_uri,
                 custom_emoji_url,
+                custom_emoji_local_path: None,
                 custom_emoji_name,
             });
         }
@@ -9272,6 +11331,21 @@ fn reaction_to_model(
         custom_emoji_uri: r.custom_emoji_uri.clone(),
         custom_emoji_url,
         custom_emoji_local_path,
+    }
+}
+
+fn role_to_model(r: &SpaceRole) -> SpaceRoleModel {
+    SpaceRoleModel {
+        rkey: r.rkey.clone(),
+        name: r.name.clone(),
+        color: r.color.clone(),
+        permissions: r.permissions.clone(),
+        position: r.position,
+        hoisted: r.hoisted,
+        mentionable: r.mentionable,
+        protected: r.protected,
+        is_default: r.is_default,
+        member_count: r.member_count,
     }
 }
 
@@ -10887,6 +12961,176 @@ mod tests {
         assert_eq!(preview.name, "Pack 15");
         assert_eq!(preview.total_emojis, 55);
         assert_eq!(preview.preview_urls.len(), 16);
+    }
+
+    #[test]
+    fn notifications_inbox_open_mark_seen_and_clear_work() {
+        let store = ColaStore::new_demo();
+        let snap = store.snapshot();
+        assert_eq!(snap.notifications.len(), 2);
+        assert_eq!(snap.unread_notifications, 1);
+        assert!(!snap.notifications[0].rich_spans.is_empty());
+
+        let unread_id = snap
+            .notifications
+            .iter()
+            .find(|n| n.is_unread)
+            .unwrap()
+            .id
+            .clone();
+        store.dispatch_host_event(HostEvent::OpenNotification {
+            notification_id: unread_id,
+        });
+        assert_eq!(store.snapshot().unread_notifications, 0);
+
+        store.dispatch_host_event(HostEvent::ClearNotifications);
+        assert!(store.snapshot().notifications.is_empty());
+        assert_eq!(store.snapshot().unread_notifications, 0);
+    }
+
+    #[test]
+    fn mark_channel_read_returns_put_cursor_job_and_skips_local_messages() {
+        let store = ColaStore::new_demo();
+        let (space_id, channel_id) = {
+            let mut state = store.inner.lock();
+            state.auth_status = AuthStatus::SignedIn;
+            let sp_id = state.active_space_id.clone();
+            let ch_id = state.active_channel_id.clone();
+            let mut real_msg = state.messages.last().cloned().unwrap();
+            real_msg.id = "msg-real-2".to_string();
+            real_msg.placement = Some("tid-real-2".to_string());
+            let mut local_msg = real_msg.clone();
+            local_msg.id = "local-123".to_string();
+            local_msg.placement = None;
+            state.messages.push(real_msg);
+            state.messages.push(local_msg);
+            state.unread_by_channel.insert(
+                ch_id.clone(),
+                UnreadStatus {
+                    channel_id: ch_id.clone(),
+                    has_unread: true,
+                    unread_mentions: 1,
+                    cursor: Some("tid-old-1".to_string()),
+                },
+            );
+            (sp_id, ch_id)
+        };
+
+        let job1 = store.inner.lock().mark_channel_read(&channel_id);
+        match job1 {
+            Some(BgJob::PutReadCursor {
+                space,
+                channel_id: ch,
+                cursor,
+            }) => {
+                assert_eq!(space.id, space_id);
+                assert_eq!(ch, channel_id);
+                assert_eq!(cursor, "tid-real-2");
+            }
+            _ => panic!("expected PutReadCursor job for tid-real-2"),
+        }
+        assert!(!store.inner.lock().unread_by_channel[&channel_id].has_unread);
+
+        let job2 = store.inner.lock().mark_channel_read(&channel_id);
+        assert!(job2.is_none());
+
+        {
+            let mut state = store.inner.lock();
+            let mut newer_msg = state.messages.last().cloned().unwrap();
+            newer_msg.id = "msg-real-3".to_string();
+            newer_msg.placement = Some("tid-real-3".to_string());
+            state.messages.push(newer_msg);
+        }
+        let job3 = store.inner.lock().mark_channel_read(&channel_id);
+        match job3 {
+            Some(BgJob::PutReadCursor { cursor, .. }) => assert_eq!(cursor, "tid-real-3"),
+            _ => panic!("expected PutReadCursor job for tid-real-3"),
+        }
+    }
+
+    #[test]
+    fn demo_space_admin_channels_categories_roles_moderation_and_applications_work() {
+        let store = ColaStore::new_demo();
+        let space_id = "space-atmosphere".to_string();
+
+        store.dispatch_host_event(HostEvent::OpenSpaceAdminSheet {
+            space_id: space_id.clone(),
+        });
+        match &store.snapshot().active_sheet.as_ref().unwrap().payload {
+            SheetPayload::SpaceAdmin {
+                permissions,
+                categories,
+                roles,
+                invitations,
+                bans,
+                applications,
+                ..
+            } => {
+                assert!(permissions.can_manage_space);
+                assert!(permissions.can_manage_roles);
+                assert!(!categories.is_empty());
+                assert!(!roles.is_empty());
+                assert!(!invitations.is_empty());
+                assert!(!bans.is_empty());
+                assert!(!applications.is_empty());
+            }
+            other => panic!("expected SpaceAdmin sheet, got {other:?}"),
+        }
+
+        store.dispatch_host_event(HostEvent::UpdateSpaceSettings {
+            space_id: space_id.clone(),
+            name: "ATmosphere Renamed".into(),
+            description: "Updated".into(),
+            requires_approval_to_join: true,
+            link_embeds: false,
+        });
+        assert_eq!(store.snapshot().space_name, "ATmosphere Renamed");
+
+        store.dispatch_host_event(HostEvent::CreateCategory {
+            space_id: space_id.clone(),
+            name: "Admin".into(),
+        });
+        store.dispatch_host_event(HostEvent::CreateChannel {
+            space_id: space_id.clone(),
+            name: "ops".into(),
+            kind: "text".into(),
+            category_rkey: None,
+            description: Some("Ops chat".into()),
+        });
+        assert!(store.snapshot().channels.iter().any(|c| c.name == "ops"));
+
+        store.dispatch_host_event(HostEvent::CreateRole {
+            space_id: space_id.clone(),
+            name: "Helper".into(),
+            color: Some("#23A55A".into()),
+            permissions: vec!["approval.manage".into()],
+            hoisted: false,
+            mentionable: true,
+        });
+        store.dispatch_host_event(HostEvent::ApproveApplication {
+            space_id: space_id.clone(),
+            did: "did:plc:applicant-sam".into(),
+        });
+        store.dispatch_host_event(HostEvent::UnbanMember {
+            space_id: space_id.clone(),
+            did: "did:plc:banned-spam".into(),
+            reason: Some("Reviewed".into()),
+        });
+        match &store.snapshot().active_sheet.as_ref().unwrap().payload {
+            SheetPayload::SpaceAdmin {
+                roles,
+                applications,
+                bans,
+                mod_log,
+                ..
+            } => {
+                assert!(roles.iter().any(|r| r.name == "Helper"));
+                assert!(applications.is_empty());
+                assert!(bans.is_empty());
+                assert!(mod_log.iter().any(|e| e.action == "unban"));
+            }
+            other => panic!("expected SpaceAdmin sheet, got {other:?}"),
+        }
     }
 }
 

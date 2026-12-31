@@ -102,8 +102,8 @@ private const val COMPOSER_EMOJI_DRAWER_HEIGHT_DP = 380f
 
 private enum class HubTab {
     SPACES,
+    NOTIFICATIONS,
     PROFILE,
-    SETTINGS,
 }
 
 private sealed interface EmojiPickerMode {
@@ -153,6 +153,7 @@ fun NavigationShell(
 
         var isHubOpen by remember { mutableStateOf(initialDrawerOpen) }
         var hubTab by remember { mutableStateOf(HubTab.SPACES) }
+        var showSettingsSheet by remember { mutableStateOf(false) }
         var settings by remember { mutableStateOf(loadColaSettings(context)) }
         var activeImage by remember { mutableStateOf<UiAction.OpenImage?>(null) }
         var activeVideo by remember { mutableStateOf<UiAction.PlayVideo?>(null) }
@@ -530,6 +531,39 @@ fun NavigationShell(
                                     label = { Text("Spaces") },
                                 )
                                 NavigationBarItem(
+                                    selected = hubTab == HubTab.NOTIFICATIONS,
+                                    onClick = {
+                                        hubTab = HubTab.NOTIFICATIONS
+                                        onEvent(HostEvent.RefreshNotifications)
+                                    },
+                                    icon = {
+                                        if (snapshot.unreadNotifications > 0) {
+                                            androidx.compose.material3.BadgedBox(
+                                                badge = {
+                                                    androidx.compose.material3.Badge {
+                                                        Text(
+                                                            if (snapshot.unreadNotifications > 99) "99+" else snapshot.unreadNotifications.toString(),
+                                                        )
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_phosphor_bell),
+                                                    contentDescription = "Notifications",
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_phosphor_bell),
+                                                contentDescription = "Notifications",
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                    },
+                                    label = { Text("Inbox") },
+                                )
+                                NavigationBarItem(
                                     selected = hubTab == HubTab.PROFILE,
                                     onClick = { hubTab = HubTab.PROFILE },
                                     icon = {
@@ -545,18 +579,6 @@ fun NavigationShell(
                                         )
                                     },
                                     label = { Text("Profile") },
-                                )
-                                NavigationBarItem(
-                                    selected = hubTab == HubTab.SETTINGS,
-                                    onClick = { hubTab = HubTab.SETTINGS },
-                                    icon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_phosphor_gear_six),
-                                            contentDescription = "Settings",
-                                            modifier = Modifier.size(22.dp),
-                                        )
-                                    },
-                                    label = { Text("Settings") },
                                 )
                             }
                         },
@@ -592,7 +614,20 @@ fun NavigationShell(
                                             onEvent(HostEvent.JoinSpaceByInvite(input = input))
                                         },
                                         onOpenAccount = { hubTab = HubTab.PROFILE },
-                                        onOpenSettings = { hubTab = HubTab.SETTINGS },
+                                        onOpenSettings = { showSettingsSheet = true },
+                                    )
+                                }
+                                HubTab.NOTIFICATIONS -> {
+                                    NotificationsTabContent(
+                                        notifications = snapshot.notifications,
+                                        unreadCount = snapshot.unreadNotifications,
+                                        hasMore = snapshot.hasMoreNotifications,
+                                        isLoading = snapshot.isLoadingNotifications,
+                                        onOpenNotification = { notifId ->
+                                            onEvent(HostEvent.OpenNotification(notificationId = notifId))
+                                            isHubOpen = false
+                                        },
+                                        onEvent = onEvent,
                                     )
                                 }
                                 HubTab.PROFILE -> {
@@ -628,6 +663,7 @@ fun NavigationShell(
                                                 appviewUrl = auth.appviewUrl,
                                                 authMethodLabel = authMethodLabel,
                                             ),
+                                            onOpenSettings = { showSettingsSheet = true },
                                             onAction = { action ->
                                                 when (action) {
                                                     SheetAction.SignOut -> {
@@ -653,39 +689,36 @@ fun NavigationShell(
                                         )
                                     }
                                 }
-                                HubTab.SETTINGS -> {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .statusBarsPadding(),
-                                    ) {
-                                        SettingsSheetContent(
-                                            snapshot = snapshot,
-                                            settings = settings,
-                                            onUpdateSettings = { next ->
-                                                settings = next
-                                                saveColaSettings(context, next)
-                                            },
-                                            onThemeModeChanged = { mode ->
-                                                val targetDark = when (mode) {
-                                                    "dark" -> true
-                                                    "light" -> false
-                                                    else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                                                        Configuration.UI_MODE_NIGHT_YES
-                                                }
-                                                onEvent(HostEvent.ThemeChanged(isDark = targetDark))
-                                            },
-                                            onRefreshChannel = { onEvent(HostEvent.RefreshChannel) },
-                                            onDismiss = {
-                                                if (snapshot.activeChannelId.isNotEmpty()) {
-                                                    isHubOpen = false
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
                             }
                         }
+                    }
+                }
+
+                if (showSettingsSheet) {
+                    val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    ModalBottomSheet(
+                        onDismissRequest = { showSettingsSheet = false },
+                        sheetState = settingsSheetState,
+                    ) {
+                        SettingsSheetContent(
+                            snapshot = snapshot,
+                            settings = settings,
+                            onUpdateSettings = { next ->
+                                settings = next
+                                saveColaSettings(context, next)
+                            },
+                            onThemeModeChanged = { mode ->
+                                val targetDark = when (mode) {
+                                    "dark" -> true
+                                    "light" -> false
+                                    else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                                        Configuration.UI_MODE_NIGHT_YES
+                                }
+                                onEvent(HostEvent.ThemeChanged(isDark = targetDark))
+                            },
+                            onRefreshChannel = { onEvent(HostEvent.RefreshChannel) },
+                            onDismiss = { showSettingsSheet = false },
+                        )
                     }
                 }
 
@@ -1225,6 +1258,7 @@ private fun SheetContent(
                 UserProfileSheetContent(
                     payload = payload,
                     onAction = onAction,
+                    onEvent = onEvent,
                     modifier = Modifier.weight(1f, fill = false),
                 )
             }
@@ -1233,6 +1267,16 @@ private fun SheetContent(
                 SpaceInfoSheetContent(
                     payload = payload,
                     onAction = onAction,
+                    onEvent = onEvent,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+
+            is SheetPayload.SpaceAdmin -> {
+                SpaceAdminSheetContent(
+                    payload = payload,
+                    onAction = onAction,
+                    onEvent = onEvent,
                     modifier = Modifier.weight(1f, fill = false),
                 )
             }

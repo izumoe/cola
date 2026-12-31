@@ -8,10 +8,12 @@ use crate::identity::{
 };
 use crate::media::{detect_media_format, read_image_dimensions};
 use crate::models::{
-    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, BridgedReactor, Channel,
-    ChannelKind, CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile,
-    Message, MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space,
-    StatusUpdateInput, TextFacet, ThreadAnchor, ThreadSummary, UnreadStatus,
+    Attachment, AttachmentKind, AuthorProfile, BannedMember, BridgeAttribution, BridgedReactor,
+    Channel, ChannelKind, CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature,
+    JoinApplication, MemberProfile, Message, MessageReplyRef, ModerationLogEntry, NotificationItem,
+    NotificationPage, PendingAttachment, ProfileUpdateInput, Reaction, Space, SpaceCategory,
+    SpaceInvitation, SpaceRole, StatusUpdateInput, TextFacet, ThreadAnchor, ThreadSummary,
+    UnreadStatus,
 };
 use crate::oauth::refresh_oauth_session;
 use crate::richtext::{
@@ -458,6 +460,14 @@ impl ColibriClient {
             #[serde(default)]
             communities: Vec<RawCommunity>,
         }
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct RawCommunityViewer {
+            #[serde(default)]
+            is_owner: bool,
+            #[serde(default)]
+            permissions: Vec<String>,
+        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct RawCommunity {
@@ -483,6 +493,12 @@ impl ColibriClient {
             header: Option<String>,
             #[serde(default)]
             cover: Option<String>,
+            #[serde(default)]
+            requires_approval_to_join: bool,
+            #[serde(default = "default_true")]
+            link_embeds: bool,
+            #[serde(default)]
+            viewer: RawCommunityViewer,
         }
 
         let resp: Resp = serde_json::from_str(&raw)?;
@@ -507,6 +523,10 @@ impl ColibriClient {
                     .or(c.header)
                     .or(c.cover)
                     .filter(|s| !s.trim().is_empty()),
+                is_owner: c.viewer.is_owner,
+                permissions: c.viewer.permissions,
+                requires_approval_to_join: c.requires_approval_to_join,
+                link_embeds: c.link_embeds,
             })
             .collect())
     }
@@ -677,6 +697,814 @@ impl ColibriClient {
             });
         }
         Ok(code.to_string())
+    }
+
+    pub fn update_community(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        requires_approval_to_join: Option<bool>,
+        link_embeds: Option<bool>,
+    ) -> Result<Space, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({ "community": community_did });
+        let obj = body.as_object_mut().unwrap();
+        if let Some(n) = name {
+            obj.insert("name".into(), json!(n));
+        }
+        if let Some(d) = description {
+            obj.insert("description".into(), json!(d));
+        }
+        if let Some(r) = requires_approval_to_join {
+            obj.insert("requiresApprovalToJoin".into(), json!(r));
+        }
+        if let Some(l) = link_embeds {
+            obj.insert("linkEmbeds".into(), json!(l));
+        }
+        let raw = self.xrpc_post("social.colibri.beta.community.update", &body, Some(&proxy))?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            community: RawAdminCommunity,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(map_raw_admin_community(w.community, &proxy))
+    }
+
+    pub fn list_categories(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+    ) -> Result<Vec<SpaceCategory>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let raw = self.xrpc_get(
+            "social.colibri.beta.community.listCategories",
+            &[("community", community_did)],
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            categories: Vec<RawCategorySummary>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawCategorySummary {
+            rkey: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            position: Option<i32>,
+            #[serde(default)]
+            order: Option<i32>,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(w.categories
+            .into_iter()
+            .enumerate()
+            .map(|(idx, c)| SpaceCategory {
+                rkey: c.rkey,
+                name: c.name,
+                position: c.position.or(c.order).unwrap_or(idx as i32),
+            })
+            .collect())
+    }
+
+    pub fn create_channel(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        name: &str,
+        kind: ChannelKind,
+        category_rkey: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<Channel, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let ch_type = match kind {
+            ChannelKind::Text => "social.colibri.beta.channel.text",
+            ChannelKind::Voice => "social.colibri.beta.channel.voice",
+        };
+        let mut body = json!({
+            "community": community_did,
+            "type": ch_type,
+            "name": name,
+        });
+        let obj = body.as_object_mut().unwrap();
+        if let Some(cat) = category_rkey.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("category".into(), json!(cat));
+        }
+        if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("description".into(), json!(desc));
+        }
+        let raw = self.xrpc_post("social.colibri.beta.channel.create", &body, Some(&proxy))?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            channel: RawAdminChannel,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(map_raw_admin_channel(
+            w.channel,
+            community_did,
+            category_rkey.map(str::to_string),
+        ))
+    }
+
+    pub fn update_channel(
+        &self,
+        channel_space: &str,
+        managing_app: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        category_rkey: Option<&str>,
+        remove_category: bool,
+    ) -> Result<Channel, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({ "channel": channel_space });
+        let obj = body.as_object_mut().unwrap();
+        if let Some(n) = name {
+            obj.insert("name".into(), json!(n));
+        }
+        if let Some(d) = description {
+            obj.insert("description".into(), json!(d));
+        }
+        if remove_category {
+            obj.insert("removeCategory".into(), json!(true));
+        } else if let Some(cat) = category_rkey.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("category".into(), json!(cat));
+        }
+        let raw = self.xrpc_post("social.colibri.beta.channel.update", &body, Some(&proxy))?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            channel: RawAdminChannel,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(map_raw_admin_channel(
+            w.channel,
+            "",
+            if remove_category {
+                None
+            } else {
+                category_rkey.map(str::to_string)
+            },
+        ))
+    }
+
+    pub fn delete_channel(
+        &self,
+        channel_space: &str,
+        managing_app: &str,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({ "channel": channel_space });
+        self.xrpc_post("social.colibri.beta.channel.delete", &body, Some(&proxy))?;
+        Ok(())
+    }
+
+    pub fn create_category(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        name: &str,
+    ) -> Result<SpaceCategory, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "name": name,
+        });
+        let raw = self.xrpc_post("social.colibri.beta.category.create", &body, Some(&proxy))?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            category: RawCatOut,
+        }
+        #[derive(Deserialize)]
+        struct RawCatOut {
+            rkey: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            position: i32,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(SpaceCategory {
+            rkey: w.category.rkey,
+            name: w.category.name,
+            position: w.category.position,
+        })
+    }
+
+    pub fn update_category(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        category_rkey: &str,
+        name: &str,
+    ) -> Result<SpaceCategory, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "category": category_rkey,
+            "name": name,
+        });
+        let raw = self.xrpc_post("social.colibri.beta.category.update", &body, Some(&proxy))?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            category: RawCatOut,
+        }
+        #[derive(Deserialize)]
+        struct RawCatOut {
+            rkey: String,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            position: i32,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(SpaceCategory {
+            rkey: w.category.rkey,
+            name: w.category.name,
+            position: w.category.position,
+        })
+    }
+
+    pub fn delete_category(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        category_rkey: &str,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "category": category_rkey,
+        });
+        self.xrpc_post("social.colibri.beta.category.delete", &body, Some(&proxy))?;
+        Ok(())
+    }
+
+    pub fn list_invitations(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+    ) -> Result<Vec<SpaceInvitation>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let raw = self.xrpc_get(
+            "social.colibri.beta.community.listInvitations",
+            &[("community", community_did), ("limit", "50")],
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            invitations: Vec<RawInvitationItem>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawInvitationItem {
+            code: String,
+            #[serde(default)]
+            created_by: String,
+            #[serde(default = "default_true")]
+            active: bool,
+            #[serde(default)]
+            created_at: String,
+            #[serde(default)]
+            expires_at: Option<String>,
+            #[serde(default)]
+            uses: u32,
+            #[serde(default)]
+            max_uses: Option<u32>,
+            #[serde(default)]
+            skip_approval: bool,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(w.invitations
+            .into_iter()
+            .map(|i| SpaceInvitation {
+                code: i.code,
+                created_by: i.created_by,
+                active: i.active,
+                created_at: i.created_at,
+                expires_at: i.expires_at,
+                uses: i.uses,
+                max_uses: i.max_uses,
+                skip_approval: i.skip_approval,
+            })
+            .collect())
+    }
+
+    pub fn delete_invitation(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        code: &str,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "code": code,
+        });
+        self.xrpc_post(
+            "social.colibri.beta.community.deleteInvitation",
+            &body,
+            Some(&proxy),
+        )?;
+        Ok(())
+    }
+
+    pub fn kick_member(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        subject_did: &str,
+        reason: Option<&str>,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({
+            "community": community_did,
+            "subject": subject_did,
+        });
+        if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+            body.as_object_mut().unwrap().insert("reason".into(), json!(r));
+        }
+        self.xrpc_post("social.colibri.beta.community.kick", &body, Some(&proxy))?;
+        Ok(())
+    }
+
+    pub fn ban_member(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        subject_did: &str,
+        reason: Option<&str>,
+        hide_messages: Option<&str>,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({
+            "community": community_did,
+            "subject": subject_did,
+        });
+        let obj = body.as_object_mut().unwrap();
+        if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("reason".into(), json!(r));
+        }
+        if let Some(h) = hide_messages.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("hideMessages".into(), json!(h));
+        }
+        self.xrpc_post("social.colibri.beta.community.ban", &body, Some(&proxy))?;
+        Ok(())
+    }
+
+    pub fn unban_member(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        subject_did: &str,
+        reason: Option<&str>,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({
+            "community": community_did,
+            "subject": subject_did,
+        });
+        if let Some(r) = reason.map(str::trim).filter(|s| !s.is_empty()) {
+            body.as_object_mut().unwrap().insert("reason".into(), json!(r));
+        }
+        self.xrpc_post("social.colibri.beta.community.unban", &body, Some(&proxy))?;
+        Ok(())
+    }
+
+    pub fn list_bans(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+    ) -> Result<Vec<BannedMember>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let raw = self.xrpc_get(
+            "social.colibri.beta.community.listBans",
+            &[("community", community_did), ("limit", "50")],
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            bans: Vec<RawBanView>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawBanView {
+            actor: RawProfile,
+            #[serde(default)]
+            reason: Option<String>,
+            #[serde(default)]
+            banned_by: String,
+            #[serde(default)]
+            banned_at: String,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(w.bans
+            .into_iter()
+            .map(|b| {
+                let display_name = if !b.actor.display_name.trim().is_empty() {
+                    b.actor.display_name
+                } else if !b.actor.handle.trim().is_empty() {
+                    b.actor.handle.clone()
+                } else {
+                    b.actor.did.clone()
+                };
+                BannedMember {
+                    did: b.actor.did,
+                    handle: b.actor.handle,
+                    display_name,
+                    avatar_url: b.actor.avatar,
+                    reason: b.reason.filter(|s| !s.trim().is_empty()),
+                    banned_by: b.banned_by,
+                    banned_at: b.banned_at,
+                }
+            })
+            .collect())
+    }
+
+    pub fn list_moderation_log(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+    ) -> Result<Vec<ModerationLogEntry>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let raw = self.xrpc_get(
+            "social.colibri.beta.community.listModerationLog",
+            &[("community", community_did), ("limit", "50")],
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            entries: Vec<RawModEntry>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawModEntry {
+            rkey: String,
+            #[serde(default)]
+            action: String,
+            #[serde(default)]
+            subject: Option<RawProfile>,
+            #[serde(default)]
+            reason: Option<String>,
+            #[serde(default)]
+            created_by: String,
+            #[serde(default)]
+            created_at: String,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(w.entries
+            .into_iter()
+            .map(|e| {
+                let (subject_did, subject_name) = match e.subject {
+                    Some(s) => {
+                        let name = if !s.display_name.trim().is_empty() {
+                            s.display_name
+                        } else if !s.handle.trim().is_empty() {
+                            s.handle
+                        } else {
+                            s.did.clone()
+                        };
+                        (s.did, name)
+                    }
+                    None => (String::new(), "Unknown".to_string()),
+                };
+                ModerationLogEntry {
+                    rkey: e.rkey,
+                    action: e.action,
+                    subject_did,
+                    subject_name,
+                    reason: e.reason.filter(|s| !s.trim().is_empty()),
+                    created_by: e.created_by,
+                    created_at: e.created_at,
+                }
+            })
+            .collect())
+    }
+
+    pub fn list_roles(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+    ) -> Result<Vec<SpaceRole>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let raw = self.xrpc_get(
+            "social.colibri.beta.community.listRoles",
+            &[("community", community_did)],
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            roles: Vec<RawRoleView>,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(w.roles.into_iter().map(map_raw_role).collect())
+    }
+
+    pub fn create_role(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        name: &str,
+        color: Option<&str>,
+        permissions: &[String],
+        hoisted: bool,
+        mentionable: bool,
+    ) -> Result<SpaceRole, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({
+            "community": community_did,
+            "name": name,
+            "permissions": permissions,
+            "hoisted": hoisted,
+            "mentionable": mentionable,
+        });
+        if let Some(c) = color.map(str::trim).filter(|s| !s.is_empty()) {
+            body.as_object_mut().unwrap().insert("color".into(), json!(c));
+        }
+        let raw = self.xrpc_post("social.colibri.beta.role.create", &body, Some(&proxy))?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            role: RawRoleView,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(map_raw_role(w.role))
+    }
+
+    pub fn update_role(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        role_rkey: &str,
+        name: Option<&str>,
+        color: Option<&str>,
+        permissions: Option<&[String]>,
+        hoisted: Option<bool>,
+        mentionable: Option<bool>,
+    ) -> Result<SpaceRole, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({
+            "community": community_did,
+            "role": role_rkey,
+        });
+        let obj = body.as_object_mut().unwrap();
+        if let Some(n) = name {
+            obj.insert("name".into(), json!(n));
+        }
+        if let Some(c) = color.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("color".into(), json!(c));
+        }
+        if let Some(p) = permissions {
+            obj.insert("permissions".into(), json!(p));
+        }
+        if let Some(h) = hoisted {
+            obj.insert("hoisted".into(), json!(h));
+        }
+        if let Some(m) = mentionable {
+            obj.insert("mentionable".into(), json!(m));
+        }
+        let raw = self.xrpc_post("social.colibri.beta.role.update", &body, Some(&proxy))?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            role: RawRoleView,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(map_raw_role(w.role))
+    }
+
+    pub fn delete_role(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        role_rkey: &str,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "role": role_rkey,
+        });
+        self.xrpc_post("social.colibri.beta.role.delete", &body, Some(&proxy))?;
+        Ok(())
+    }
+
+    pub fn set_member_roles(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        subject_did: &str,
+        roles: &[String],
+    ) -> Result<Vec<String>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "subject": subject_did,
+            "roles": roles,
+        });
+        let raw = self.xrpc_post(
+            "social.colibri.beta.community.setMemberRoles",
+            &body,
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            member: RawMemberRoles,
+        }
+        #[derive(Deserialize)]
+        struct RawMemberRoles {
+            #[serde(default)]
+            roles: Vec<String>,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(w.member.roles)
+    }
+
+    pub fn list_applications(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        include_dismissed: bool,
+    ) -> Result<Vec<JoinApplication>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let include = if include_dismissed { "true" } else { "false" };
+        let raw = self.xrpc_get(
+            "social.colibri.beta.community.listApplications",
+            &[
+                ("community", community_did),
+                ("includeDismissed", include),
+                ("limit", "50"),
+            ],
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            applications: Vec<RawAppView>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawAppView {
+            actor: RawProfile,
+            #[serde(default)]
+            created_at: String,
+            #[serde(default)]
+            dismissed: bool,
+        }
+        let w: Wrap = serde_json::from_str(&raw)?;
+        Ok(w.applications
+            .into_iter()
+            .map(|a| {
+                let display_name = if !a.actor.display_name.trim().is_empty() {
+                    a.actor.display_name
+                } else if !a.actor.handle.trim().is_empty() {
+                    a.actor.handle.clone()
+                } else {
+                    a.actor.did.clone()
+                };
+                JoinApplication {
+                    did: a.actor.did,
+                    handle: a.actor.handle,
+                    display_name,
+                    avatar_url: a.actor.avatar,
+                    created_at: a.created_at,
+                    dismissed: a.dismissed,
+                }
+            })
+            .collect())
+    }
+
+    pub fn approve_application(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        subject_did: &str,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "subject": subject_did,
+        });
+        self.xrpc_post(
+            "social.colibri.beta.community.approveApplication",
+            &body,
+            Some(&proxy),
+        )?;
+        Ok(())
+    }
+
+    pub fn dismiss_application(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        subject_did: &str,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({
+            "community": community_did,
+            "subject": subject_did,
+        });
+        self.xrpc_post(
+            "social.colibri.beta.community.dismissApplication",
+            &body,
+            Some(&proxy),
+        )?;
+        Ok(())
     }
 
     pub fn list_channels(
@@ -988,6 +1816,153 @@ impl ColibriClient {
             Some(&proxy),
         )?;
         Ok(parse_unread_statuses_response(&raw)?)
+    }
+
+    /// Fetch the requesting user's notification inbox (`social.colibri.beta.notification.listNotifications`).
+    pub fn list_notifications(
+        &self,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<NotificationPage, AtprotoError> {
+        let appview_did = self.appview_did()?;
+        let limit_s = limit.clamp(1, 100).to_string();
+        let mut params: Vec<(&str, &str)> = vec![("limit", &limit_s)];
+        if let Some(c) = cursor.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("cursor", c));
+        }
+        let raw = self.xrpc_get(
+            "social.colibri.beta.notification.listNotifications",
+            &params,
+            Some(&appview_did),
+        )?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawNotificationView {
+            id: String,
+            #[serde(default)]
+            kind: String,
+            author: RawProfile,
+            channel: String,
+            #[serde(default)]
+            thread: Option<String>,
+            #[serde(default)]
+            thread_name: Option<String>,
+            community: String,
+            #[serde(default)]
+            message: Option<RawMessageView>,
+            #[serde(default)]
+            mention_role: Option<String>,
+            indexed_at: String,
+            #[serde(default)]
+            seen_at: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            notifications: Vec<RawNotificationView>,
+            #[serde(default)]
+            cursor: Option<String>,
+        }
+        let appview_url = self.current_session().appview_url;
+        let parsed: Wrap = serde_json::from_str(&raw)?;
+        let notifications = parsed
+            .notifications
+            .into_iter()
+            .map(|n| {
+                let author_name = if !n.author.display_name.trim().is_empty() {
+                    n.author.display_name.clone()
+                } else if !n.author.handle.trim().is_empty() {
+                    n.author.handle.clone()
+                } else {
+                    n.author.did.clone()
+                };
+                let (message_id, message_text, facets) = match n.message {
+                    Some(m) => {
+                        let facets = merge_with_detected_links(
+                            &m.text,
+                            parse_raw_facets(m.facets, &appview_url),
+                        );
+                        (Some(m.rkey), m.text, facets)
+                    }
+                    None => (None, String::new(), Vec::new()),
+                };
+                NotificationItem {
+                    id: n.id,
+                    kind: n.kind,
+                    author_did: n.author.did,
+                    author_name,
+                    author_handle: n.author.handle,
+                    author_avatar_url: n.author.avatar,
+                    community_did: n.community,
+                    channel_id: n.channel,
+                    thread_id: n.thread,
+                    thread_name: n.thread_name,
+                    message_id,
+                    message_text,
+                    facets,
+                    mention_role: n.mention_role,
+                    indexed_at: n.indexed_at,
+                    seen_at: n.seen_at,
+                }
+            })
+            .collect();
+        Ok(NotificationPage {
+            notifications,
+            cursor: parsed.cursor.filter(|c| !c.trim().is_empty()),
+        })
+    }
+
+    /// Fetch unread notification count (`social.colibri.beta.notification.getUnreadCount`).
+    pub fn get_unread_notification_count(&self) -> Result<u32, AtprotoError> {
+        let appview_did = self.appview_did()?;
+        let raw = self.xrpc_get(
+            "social.colibri.beta.notification.getUnreadCount",
+            &[],
+            Some(&appview_did),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            count: u32,
+        }
+        let parsed: Wrap = serde_json::from_str(&raw)?;
+        Ok(parsed.count)
+    }
+
+    /// Mark notifications raised at or before `seen_at` as seen (`social.colibri.beta.notification.updateSeen`).
+    pub fn mark_notifications_seen(&self, seen_at: &str) -> Result<u32, AtprotoError> {
+        let appview_did = self.appview_did()?;
+        let body = json!({ "seenAt": seen_at });
+        let raw = self.xrpc_post(
+            "social.colibri.beta.notification.updateSeen",
+            &body,
+            Some(&appview_did),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            unread: u32,
+        }
+        let parsed: Wrap = serde_json::from_str(&raw)?;
+        Ok(parsed.unread)
+    }
+
+    /// Clear notifications up to `cleared_at` (`social.colibri.beta.notification.clear`).
+    pub fn clear_notifications(&self, cleared_at: &str) -> Result<u32, AtprotoError> {
+        let appview_did = self.appview_did()?;
+        let body = json!({ "clearedAt": cleared_at });
+        let raw = self.xrpc_post(
+            "social.colibri.beta.notification.clear",
+            &body,
+            Some(&appview_did),
+        )?;
+        #[derive(Deserialize)]
+        struct Wrap {
+            #[serde(default)]
+            unread: u32,
+        }
+        let parsed: Wrap = serde_json::from_str(&raw)?;
+        Ok(parsed.unread)
     }
 
     /// Push read cursors for a community (`social.colibri.beta.channel.putReadCursors`).
@@ -1314,6 +2289,8 @@ impl ColibriClient {
         #[derive(Deserialize)]
         struct RawMember {
             actor: RawProfile,
+            #[serde(default)]
+            roles: Vec<String>,
         }
 
         let resp: Resp = serde_json::from_str(&raw)?;
@@ -1339,6 +2316,7 @@ impl ColibriClient {
                         online_state
                     },
                     is_bot: m.actor.is_bot,
+                    roles: m.roles,
                 }
             })
             .collect();
@@ -3443,6 +4421,151 @@ fn parse_unread_statuses_response(raw: &str) -> Result<Vec<UnreadStatus>, serde_
             cursor: s.cursor.filter(|c| !c.trim().is_empty()),
         })
         .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAdminCommunityViewer {
+    #[serde(default)]
+    is_owner: bool,
+    #[serde(default)]
+    permissions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAdminCommunity {
+    did: String,
+    #[serde(default)]
+    handle: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    managing_app: String,
+    #[serde(default)]
+    member_count: u32,
+    #[serde(default)]
+    picture: Option<String>,
+    #[serde(default)]
+    banner: Option<String>,
+    #[serde(default)]
+    requires_approval_to_join: bool,
+    #[serde(default = "default_true")]
+    link_embeds: bool,
+    #[serde(default)]
+    viewer: Option<RawAdminCommunityViewer>,
+}
+
+fn map_raw_admin_community(c: RawAdminCommunity, fallback_proxy: &str) -> Space {
+    let viewer = c.viewer.unwrap_or(RawAdminCommunityViewer {
+        is_owner: false,
+        permissions: Vec::new(),
+    });
+    Space {
+        id: c.did,
+        handle: c.handle,
+        name: c.name,
+        description: c.description,
+        managing_app: if c.managing_app.is_empty() {
+            fallback_proxy.to_string()
+        } else {
+            c.managing_app
+        },
+        member_count: c.member_count,
+        icon_url: c.picture.filter(|s| !s.trim().is_empty()),
+        banner_url: c.banner.filter(|s| !s.trim().is_empty()),
+        is_owner: viewer.is_owner,
+        permissions: viewer.permissions,
+        requires_approval_to_join: c.requires_approval_to_join,
+        link_embeds: c.link_embeds,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAdminChannel {
+    space: String,
+    #[serde(rename = "type", default)]
+    channel_type: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    position: Option<i32>,
+    #[serde(default)]
+    order: Option<i32>,
+    #[serde(default)]
+    viewer: Option<RawAdminChannelViewer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAdminChannelViewer {
+    #[serde(default = "default_true")]
+    can_post: bool,
+}
+
+fn map_raw_admin_channel(
+    c: RawAdminChannel,
+    space_id: &str,
+    category_id: Option<String>,
+) -> Channel {
+    Channel {
+        id: c.space,
+        space_id: space_id.to_string(),
+        name: c.name,
+        topic: c.description,
+        kind: if c.channel_type.contains("voice") {
+            ChannelKind::Voice
+        } else {
+            ChannelKind::Text
+        },
+        can_post: c.viewer.as_ref().is_none_or(|v| v.can_post),
+        category_id,
+        category_name: None,
+        category_order: 0,
+        position: c.position.or(c.order).unwrap_or(0),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRoleView {
+    rkey: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    permissions: Vec<String>,
+    #[serde(default)]
+    position: i32,
+    #[serde(default)]
+    hoisted: bool,
+    #[serde(default)]
+    mentionable: bool,
+    #[serde(default)]
+    protected: bool,
+    #[serde(default)]
+    default: bool,
+    #[serde(default)]
+    member_count: u32,
+}
+
+fn map_raw_role(r: RawRoleView) -> SpaceRole {
+    SpaceRole {
+        rkey: r.rkey,
+        name: r.name,
+        color: r.color.filter(|s| !s.trim().is_empty()),
+        permissions: r.permissions,
+        position: r.position,
+        hoisted: r.hoisted,
+        mentionable: r.mentionable,
+        protected: r.protected,
+        is_default: r.default,
+        member_count: r.member_count,
+    }
 }
 
 #[allow(dead_code)]

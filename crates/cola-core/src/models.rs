@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+fn default_true_bool() -> bool {
+    true
+}
+
 /// A Colibri Space (community container holding channels and roles).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Space {
@@ -19,6 +23,45 @@ pub struct Space {
     pub icon_url: Option<String>,
     #[serde(default)]
     pub banner_url: Option<String>,
+    #[serde(default)]
+    pub is_owner: bool,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub requires_approval_to_join: bool,
+    #[serde(default = "default_true_bool")]
+    pub link_embeds: bool,
+}
+
+impl Space {
+    pub fn has_permission(&self, perm: &str) -> bool {
+        self.is_owner
+            || self
+                .permissions
+                .iter()
+                .any(|p| p == "community.admin" || p == perm)
+    }
+
+    pub fn can_manage_any(&self) -> bool {
+        const ADMIN_PERMS: &[&str] = &[
+            "community.manage",
+            "channel.create",
+            "channel.update",
+            "channel.delete",
+            "category.create",
+            "category.update",
+            "category.delete",
+            "invitation.create",
+            "invitation.delete",
+            "member.kick",
+            "member.ban",
+            "member.unban",
+            "moderation.viewLog",
+            "role.manage",
+            "approval.manage",
+        ];
+        ADMIN_PERMS.iter().any(|p| self.has_permission(p))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -138,6 +181,8 @@ pub struct MemberProfile {
     pub online_state: String,
     #[serde(default)]
     pub is_bot: bool,
+    #[serde(default)]
+    pub roles: Vec<String>,
 }
 
 fn default_online_state() -> String {
@@ -450,4 +495,136 @@ impl Message {
             });
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationItem {
+    pub id: String,
+    pub kind: String,
+    pub author_did: String,
+    pub author_name: String,
+    pub author_handle: String,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    pub community_did: String,
+    pub channel_id: String,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub thread_name: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub message_text: String,
+    #[serde(default)]
+    pub facets: Vec<TextFacet>,
+    #[serde(default)]
+    pub mention_role: Option<String>,
+    pub indexed_at: String,
+    #[serde(default)]
+    pub seen_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationPage {
+    pub notifications: Vec<NotificationItem>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceCategory {
+    pub rkey: String,
+    pub name: String,
+    #[serde(default)]
+    pub position: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceInvitation {
+    pub code: String,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default = "default_true_bool")]
+    pub active: bool,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub uses: u32,
+    #[serde(default)]
+    pub max_uses: Option<u32>,
+    #[serde(default)]
+    pub skip_approval: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceRole {
+    pub rkey: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub position: i32,
+    #[serde(default)]
+    pub hoisted: bool,
+    #[serde(default)]
+    pub mentionable: bool,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub member_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BannedMember {
+    pub did: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub banned_by: String,
+    #[serde(default)]
+    pub banned_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModerationLogEntry {
+    pub rkey: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub subject_did: String,
+    #[serde(default)]
+    pub subject_name: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinApplication {
+    pub did: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub dismissed: bool,
 }

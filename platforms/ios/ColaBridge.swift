@@ -780,6 +780,241 @@ struct ComposerSnapshot: Codable, Equatable {
     }
 }
 
+struct SpaceCategoryModel: Codable, Equatable, Identifiable {
+    var id: String { rkey }
+    let rkey: String
+    let name: String
+    let position: Int
+
+    init(rkey: String, name: String, position: Int = 0) {
+        self.rkey = rkey
+        self.name = name
+        self.position = position
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rkey = try c.decode(String.self, forKey: .rkey)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 0
+    }
+}
+
+struct SpaceInvitationModel: Codable, Equatable, Identifiable {
+    var id: String { code }
+    let code: String
+    let createdBy: String
+    let active: Bool
+    let createdAt: String
+    let expiresAt: String?
+    let uses: Int
+    let maxUses: Int?
+    let skipApproval: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case code, active, uses
+        case createdBy = "created_by"
+        case createdAt = "created_at"
+        case expiresAt = "expires_at"
+        case maxUses = "max_uses"
+        case skipApproval = "skip_approval"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try c.decode(String.self, forKey: .code)
+        createdBy = try c.decodeIfPresent(String.self, forKey: .createdBy) ?? ""
+        active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? true
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
+        uses = try c.decodeIfPresent(Int.self, forKey: .uses) ?? 0
+        maxUses = try c.decodeIfPresent(Int.self, forKey: .maxUses)
+        skipApproval = try c.decodeIfPresent(Bool.self, forKey: .skipApproval) ?? false
+    }
+}
+
+struct SpaceRoleModel: Codable, Equatable, Identifiable {
+    var id: String { rkey }
+    let rkey: String
+    let name: String
+    let color: String?
+    let permissions: [String]
+    let position: Int
+    let hoisted: Bool
+    let mentionable: Bool
+    let protected: Bool
+    let isDefault: Bool
+    let memberCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case rkey, name, color, permissions, position, hoisted, mentionable, protected
+        case isDefault = "is_default"
+        case memberCount = "member_count"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rkey = try c.decode(String.self, forKey: .rkey)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        permissions = try c.decodeIfPresent([String].self, forKey: .permissions) ?? []
+        position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 0
+        hoisted = try c.decodeIfPresent(Bool.self, forKey: .hoisted) ?? false
+        mentionable = try c.decodeIfPresent(Bool.self, forKey: .mentionable) ?? false
+        protected = try c.decodeIfPresent(Bool.self, forKey: .protected) ?? false
+        isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        memberCount = try c.decodeIfPresent(Int.self, forKey: .memberCount) ?? 0
+    }
+}
+
+struct BannedMemberModel: Codable, Equatable, Identifiable {
+    var id: String { did }
+    let did: String
+    let handle: String
+    let displayName: String
+    let avatarUrl: String?
+    let reason: String?
+    let bannedBy: String
+    let bannedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case did, handle, reason
+        case displayName = "display_name"
+        case avatarUrl = "avatar_url"
+        case bannedBy = "banned_by"
+        case bannedAt = "banned_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        did = try c.decode(String.self, forKey: .did)
+        handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        bannedBy = try c.decodeIfPresent(String.self, forKey: .bannedBy) ?? ""
+        bannedAt = try c.decodeIfPresent(String.self, forKey: .bannedAt) ?? ""
+    }
+}
+
+struct ModerationLogEntryModel: Codable, Equatable, Identifiable {
+    var id: String { rkey }
+    let rkey: String
+    let action: String
+    let subjectDid: String
+    let subjectName: String
+    let reason: String?
+    let createdBy: String
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case rkey, action, reason
+        case subjectDid = "subject_did"
+        case subjectName = "subject_name"
+        case createdBy = "created_by"
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rkey = try c.decode(String.self, forKey: .rkey)
+        action = try c.decodeIfPresent(String.self, forKey: .action) ?? ""
+        subjectDid = try c.decodeIfPresent(String.self, forKey: .subjectDid) ?? ""
+        subjectName = try c.decodeIfPresent(String.self, forKey: .subjectName) ?? ""
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        createdBy = try c.decodeIfPresent(String.self, forKey: .createdBy) ?? ""
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+}
+
+struct JoinApplicationModel: Codable, Equatable, Identifiable {
+    var id: String { did }
+    let did: String
+    let handle: String
+    let displayName: String
+    let avatarUrl: String?
+    let createdAt: String
+    let dismissed: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case did, handle, dismissed
+        case displayName = "display_name"
+        case avatarUrl = "avatar_url"
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        did = try c.decode(String.self, forKey: .did)
+        handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        dismissed = try c.decodeIfPresent(Bool.self, forKey: .dismissed) ?? false
+    }
+}
+
+struct SpaceAdminPermissionsModel: Codable, Equatable {
+    let canManageSpace: Bool
+    let canCreateChannel: Bool
+    let canUpdateChannel: Bool
+    let canDeleteChannel: Bool
+    let canManageCategories: Bool
+    let canManageInvites: Bool
+    let canKick: Bool
+    let canBan: Bool
+    let canUnban: Bool
+    let canViewModLog: Bool
+    let canManageRoles: Bool
+    let canManageApplications: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case canManageSpace = "can_manage_space"
+        case canCreateChannel = "can_create_channel"
+        case canUpdateChannel = "can_update_channel"
+        case canDeleteChannel = "can_delete_channel"
+        case canManageCategories = "can_manage_categories"
+        case canManageInvites = "can_manage_invites"
+        case canKick = "can_kick"
+        case canBan = "can_ban"
+        case canUnban = "can_unban"
+        case canViewModLog = "can_view_mod_log"
+        case canManageRoles = "can_manage_roles"
+        case canManageApplications = "can_manage_applications"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        canManageSpace = try c.decodeIfPresent(Bool.self, forKey: .canManageSpace) ?? false
+        canCreateChannel = try c.decodeIfPresent(Bool.self, forKey: .canCreateChannel) ?? false
+        canUpdateChannel = try c.decodeIfPresent(Bool.self, forKey: .canUpdateChannel) ?? false
+        canDeleteChannel = try c.decodeIfPresent(Bool.self, forKey: .canDeleteChannel) ?? false
+        canManageCategories = try c.decodeIfPresent(Bool.self, forKey: .canManageCategories) ?? false
+        canManageInvites = try c.decodeIfPresent(Bool.self, forKey: .canManageInvites) ?? false
+        canKick = try c.decodeIfPresent(Bool.self, forKey: .canKick) ?? false
+        canBan = try c.decodeIfPresent(Bool.self, forKey: .canBan) ?? false
+        canUnban = try c.decodeIfPresent(Bool.self, forKey: .canUnban) ?? false
+        canViewModLog = try c.decodeIfPresent(Bool.self, forKey: .canViewModLog) ?? false
+        canManageRoles = try c.decodeIfPresent(Bool.self, forKey: .canManageRoles) ?? false
+        canManageApplications = try c.decodeIfPresent(Bool.self, forKey: .canManageApplications) ?? false
+    }
+
+    init() {
+        canManageSpace = false
+        canCreateChannel = false
+        canUpdateChannel = false
+        canDeleteChannel = false
+        canManageCategories = false
+        canManageInvites = false
+        canKick = false
+        canBan = false
+        canUnban = false
+        canViewModLog = false
+        canManageRoles = false
+        canManageApplications = false
+    }
+}
+
 enum SheetPayload: Codable, Equatable {
     case messageDetail(
         messageId: String,
@@ -873,7 +1108,13 @@ enum SheetPayload: Codable, Equatable {
         statusText: String,
         statusEmoji: String,
         isBot: Bool,
-        isLoading: Bool
+        isLoading: Bool,
+        spaceId: String?,
+        canKick: Bool,
+        canBan: Bool,
+        canManageRoles: Bool,
+        memberRoles: [String],
+        spaceRoles: [SpaceRoleModel]
     )
     case spaceInfo(
         spaceId: String,
@@ -890,7 +1131,26 @@ enum SheetPayload: Codable, Equatable {
         isLeaving: Bool,
         error: String?,
         canLeave: Bool,
-        isMuted: Bool
+        isMuted: Bool,
+        canManageSpace: Bool
+    )
+    case spaceAdmin(
+        spaceId: String,
+        name: String,
+        description: String,
+        requiresApprovalToJoin: Bool,
+        linkEmbeds: Bool,
+        permissions: SpaceAdminPermissionsModel,
+        categories: [SpaceCategoryModel],
+        channels: [ChannelSummaryModel],
+        invitations: [SpaceInvitationModel],
+        roles: [SpaceRoleModel],
+        bans: [BannedMemberModel],
+        modLog: [ModerationLogEntryModel],
+        applications: [JoinApplicationModel],
+        isLoading: Bool,
+        isBusy: Bool,
+        error: String?
     )
 
     enum CodingKeys: String, CodingKey {
@@ -949,6 +1209,17 @@ enum SheetPayload: Codable, Equatable {
         case isLeaving = "is_leaving"
         case canLeave = "can_leave"
         case isMuted = "is_muted"
+        case canManageSpace = "can_manage_space"
+        case canKick = "can_kick"
+        case canBan = "can_ban"
+        case canManageRoles = "can_manage_roles"
+        case memberRoles = "member_roles"
+        case spaceRoles = "space_roles"
+        case requiresApprovalToJoin = "requires_approval_to_join"
+        case linkEmbeds = "link_embeds"
+        case permissions, categories, channels, invitations, roles, bans, applications
+        case modLog = "mod_log"
+        case isBusy = "is_busy"
     }
 
     init(from decoder: Decoder) throws {
@@ -1043,7 +1314,13 @@ enum SheetPayload: Codable, Equatable {
                 statusText: try c.decodeIfPresent(String.self, forKey: .statusText) ?? "",
                 statusEmoji: try c.decodeIfPresent(String.self, forKey: .statusEmoji) ?? "",
                 isBot: try c.decodeIfPresent(Bool.self, forKey: .isBot) ?? false,
-                isLoading: try c.decodeIfPresent(Bool.self, forKey: .isLoading) ?? false
+                isLoading: try c.decodeIfPresent(Bool.self, forKey: .isLoading) ?? false,
+                spaceId: try c.decodeIfPresent(String.self, forKey: .spaceId),
+                canKick: try c.decodeIfPresent(Bool.self, forKey: .canKick) ?? false,
+                canBan: try c.decodeIfPresent(Bool.self, forKey: .canBan) ?? false,
+                canManageRoles: try c.decodeIfPresent(Bool.self, forKey: .canManageRoles) ?? false,
+                memberRoles: try c.decodeIfPresent([String].self, forKey: .memberRoles) ?? [],
+                spaceRoles: try c.decodeIfPresent([SpaceRoleModel].self, forKey: .spaceRoles) ?? []
             )
         case "space_info":
             self = .spaceInfo(
@@ -1061,7 +1338,27 @@ enum SheetPayload: Codable, Equatable {
                 isLeaving: try c.decodeIfPresent(Bool.self, forKey: .isLeaving) ?? false,
                 error: try c.decodeIfPresent(String.self, forKey: .error),
                 canLeave: try c.decodeIfPresent(Bool.self, forKey: .canLeave) ?? true,
-                isMuted: try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+                isMuted: try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false,
+                canManageSpace: try c.decodeIfPresent(Bool.self, forKey: .canManageSpace) ?? false
+            )
+        case "space_admin":
+            self = .spaceAdmin(
+                spaceId: try c.decode(String.self, forKey: .spaceId),
+                name: try c.decodeIfPresent(String.self, forKey: .name) ?? "",
+                description: try c.decodeIfPresent(String.self, forKey: .description) ?? "",
+                requiresApprovalToJoin: try c.decodeIfPresent(Bool.self, forKey: .requiresApprovalToJoin) ?? false,
+                linkEmbeds: try c.decodeIfPresent(Bool.self, forKey: .linkEmbeds) ?? true,
+                permissions: try c.decodeIfPresent(SpaceAdminPermissionsModel.self, forKey: .permissions) ?? SpaceAdminPermissionsModel(),
+                categories: try c.decodeIfPresent([SpaceCategoryModel].self, forKey: .categories) ?? [],
+                channels: try c.decodeIfPresent([ChannelSummaryModel].self, forKey: .channels) ?? [],
+                invitations: try c.decodeIfPresent([SpaceInvitationModel].self, forKey: .invitations) ?? [],
+                roles: try c.decodeIfPresent([SpaceRoleModel].self, forKey: .roles) ?? [],
+                bans: try c.decodeIfPresent([BannedMemberModel].self, forKey: .bans) ?? [],
+                modLog: try c.decodeIfPresent([ModerationLogEntryModel].self, forKey: .modLog) ?? [],
+                applications: try c.decodeIfPresent([JoinApplicationModel].self, forKey: .applications) ?? [],
+                isLoading: try c.decodeIfPresent(Bool.self, forKey: .isLoading) ?? false,
+                isBusy: try c.decodeIfPresent(Bool.self, forKey: .isBusy) ?? false,
+                error: try c.decodeIfPresent(String.self, forKey: .error)
             )
         default:
             self = .channelInfo(
@@ -1157,7 +1454,7 @@ enum SheetPayload: Codable, Equatable {
             try c.encodeIfPresent(initialEmoji, forKey: .initialEmoji)
             try c.encode(reactions, forKey: .reactions)
             try c.encode(isLoading, forKey: .isLoading)
-        case let .userProfile(did, displayName, handle, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, onlineState, statusText, statusEmoji, isBot, isLoading):
+        case let .userProfile(did, displayName, handle, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, onlineState, statusText, statusEmoji, isBot, isLoading, spaceId, canKick, canBan, canManageRoles, memberRoles, spaceRoles):
             try c.encode("user_profile", forKey: .type)
             try c.encode(did, forKey: .did)
             try c.encode(displayName, forKey: .displayName)
@@ -1173,7 +1470,13 @@ enum SheetPayload: Codable, Equatable {
             try c.encode(statusEmoji, forKey: .statusEmoji)
             try c.encode(isBot, forKey: .isBot)
             try c.encode(isLoading, forKey: .isLoading)
-        case let .spaceInfo(spaceId, name, handle, description, memberCount, iconUrl, iconLocalPath, bannerUrl, bannerLocalPath, inviteUrl, isCreatingInvite, isLeaving, error, canLeave, isMuted):
+            try c.encodeIfPresent(spaceId, forKey: .spaceId)
+            try c.encode(canKick, forKey: .canKick)
+            try c.encode(canBan, forKey: .canBan)
+            try c.encode(canManageRoles, forKey: .canManageRoles)
+            try c.encode(memberRoles, forKey: .memberRoles)
+            try c.encode(spaceRoles, forKey: .spaceRoles)
+        case let .spaceInfo(spaceId, name, handle, description, memberCount, iconUrl, iconLocalPath, bannerUrl, bannerLocalPath, inviteUrl, isCreatingInvite, isLeaving, error, canLeave, isMuted, canManageSpace):
             try c.encode("space_info", forKey: .type)
             try c.encode(spaceId, forKey: .spaceId)
             try c.encode(name, forKey: .name)
@@ -1190,6 +1493,25 @@ enum SheetPayload: Codable, Equatable {
             try c.encodeIfPresent(error, forKey: .error)
             try c.encode(canLeave, forKey: .canLeave)
             try c.encode(isMuted, forKey: .isMuted)
+            try c.encode(canManageSpace, forKey: .canManageSpace)
+        case let .spaceAdmin(spaceId, name, description, requiresApprovalToJoin, linkEmbeds, permissions, categories, channels, invitations, roles, bans, modLog, applications, isLoading, isBusy, error):
+            try c.encode("space_admin", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(name, forKey: .name)
+            try c.encode(description, forKey: .description)
+            try c.encode(requiresApprovalToJoin, forKey: .requiresApprovalToJoin)
+            try c.encode(linkEmbeds, forKey: .linkEmbeds)
+            try c.encode(permissions, forKey: .permissions)
+            try c.encode(categories, forKey: .categories)
+            try c.encode(channels, forKey: .channels)
+            try c.encode(invitations, forKey: .invitations)
+            try c.encode(roles, forKey: .roles)
+            try c.encode(bans, forKey: .bans)
+            try c.encode(modLog, forKey: .modLog)
+            try c.encode(applications, forKey: .applications)
+            try c.encode(isLoading, forKey: .isLoading)
+            try c.encode(isBusy, forKey: .isBusy)
+            try c.encodeIfPresent(error, forKey: .error)
         }
     }
 }
@@ -1282,6 +1604,120 @@ struct ThreadSummaryModel: Codable, Identifiable, Equatable {
     }
 }
 
+struct RichTextSpanModel: Codable, Equatable {
+    let byteStart: Int
+    let byteEnd: Int
+    let bold: Bool
+    let italic: Bool
+    let underline: Bool
+    let strikethrough: Bool
+    let code: Bool
+    let spoiler: Bool
+    let linkUrl: String?
+    let mentionKind: String?
+    let timeLabel: String?
+    let customEmojiUrl: String?
+    let customEmojiLocalPath: String?
+    let customEmojiName: String?
+
+    enum CodingKeys: String, CodingKey {
+        case byteStart = "byte_start"
+        case byteEnd = "byte_end"
+        case bold, italic, underline, strikethrough, code, spoiler
+        case linkUrl = "link_url"
+        case mentionKind = "mention_kind"
+        case timeLabel = "time_label"
+        case customEmojiUrl = "custom_emoji_url"
+        case customEmojiLocalPath = "custom_emoji_local_path"
+        case customEmojiName = "custom_emoji_name"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        byteStart = try c.decodeIfPresent(Int.self, forKey: .byteStart) ?? 0
+        byteEnd = try c.decodeIfPresent(Int.self, forKey: .byteEnd) ?? 0
+        bold = try c.decodeIfPresent(Bool.self, forKey: .bold) ?? false
+        italic = try c.decodeIfPresent(Bool.self, forKey: .italic) ?? false
+        underline = try c.decodeIfPresent(Bool.self, forKey: .underline) ?? false
+        strikethrough = try c.decodeIfPresent(Bool.self, forKey: .strikethrough) ?? false
+        code = try c.decodeIfPresent(Bool.self, forKey: .code) ?? false
+        spoiler = try c.decodeIfPresent(Bool.self, forKey: .spoiler) ?? false
+        linkUrl = try c.decodeIfPresent(String.self, forKey: .linkUrl)
+        mentionKind = try c.decodeIfPresent(String.self, forKey: .mentionKind)
+        timeLabel = try c.decodeIfPresent(String.self, forKey: .timeLabel)
+        customEmojiUrl = try c.decodeIfPresent(String.self, forKey: .customEmojiUrl)
+        customEmojiLocalPath = try c.decodeIfPresent(String.self, forKey: .customEmojiLocalPath)
+        customEmojiName = try c.decodeIfPresent(String.self, forKey: .customEmojiName)
+    }
+}
+
+struct NotificationItemModel: Codable, Equatable, Identifiable {
+    let id: String
+    let kind: String
+    let authorDid: String
+    let authorName: String
+    let authorHandle: String
+    let authorAvatarUrl: String?
+    let authorAvatarLocalPath: String?
+    let spaceId: String
+    let spaceName: String
+    let channelId: String
+    let channelName: String
+    let threadId: String?
+    let threadName: String?
+    let messageId: String?
+    let preview: String
+    let richSpans: [RichTextSpanModel]
+    let mentionRole: String?
+    let timestamp: String
+    let indexedAt: String
+    let isUnread: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, preview, timestamp
+        case authorDid = "author_did"
+        case authorName = "author_name"
+        case authorHandle = "author_handle"
+        case authorAvatarUrl = "author_avatar_url"
+        case authorAvatarLocalPath = "author_avatar_local_path"
+        case spaceId = "space_id"
+        case spaceName = "space_name"
+        case channelId = "channel_id"
+        case channelName = "channel_name"
+        case threadId = "thread_id"
+        case threadName = "thread_name"
+        case messageId = "message_id"
+        case richSpans = "rich_spans"
+        case mentionRole = "mention_role"
+        case indexedAt = "indexed_at"
+        case isUnread = "is_unread"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        authorDid = try c.decodeIfPresent(String.self, forKey: .authorDid) ?? ""
+        authorName = try c.decodeIfPresent(String.self, forKey: .authorName) ?? ""
+        authorHandle = try c.decodeIfPresent(String.self, forKey: .authorHandle) ?? ""
+        authorAvatarUrl = try c.decodeIfPresent(String.self, forKey: .authorAvatarUrl)
+        authorAvatarLocalPath = try c.decodeIfPresent(String.self, forKey: .authorAvatarLocalPath)
+        spaceId = try c.decodeIfPresent(String.self, forKey: .spaceId) ?? ""
+        spaceName = try c.decodeIfPresent(String.self, forKey: .spaceName) ?? ""
+        channelId = try c.decodeIfPresent(String.self, forKey: .channelId) ?? ""
+        channelName = try c.decodeIfPresent(String.self, forKey: .channelName) ?? ""
+        threadId = try c.decodeIfPresent(String.self, forKey: .threadId)
+        threadName = try c.decodeIfPresent(String.self, forKey: .threadName)
+        messageId = try c.decodeIfPresent(String.self, forKey: .messageId)
+        preview = try c.decodeIfPresent(String.self, forKey: .preview) ?? ""
+        richSpans = try c.decodeIfPresent([RichTextSpanModel].self, forKey: .richSpans) ?? []
+        mentionRole = try c.decodeIfPresent(String.self, forKey: .mentionRole)
+        timestamp = try c.decodeIfPresent(String.self, forKey: .timestamp) ?? ""
+        indexedAt = try c.decodeIfPresent(String.self, forKey: .indexedAt) ?? ""
+        isUnread = try c.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false
+    }
+}
+
 struct ViewSnapshot: Codable, Equatable {
     let version: UInt64
     let scrollToBottomSeq: UInt64
@@ -1310,6 +1746,10 @@ struct ViewSnapshot: Codable, Equatable {
     let typingUsers: [String]
     let frequentReactions: [String]
     let animateGifs: Bool
+    let notifications: [NotificationItemModel]
+    let unreadNotifications: Int
+    let hasMoreNotifications: Bool
+    let isLoadingNotifications: Bool
     let feedBanner: String?
     let connectionStatus: ConnectionStatus
     let composer: ComposerSnapshot
@@ -1344,6 +1784,10 @@ struct ViewSnapshot: Codable, Equatable {
         typingUsers: [],
         frequentReactions: [],
         animateGifs: true,
+        notifications: [],
+        unreadNotifications: 0,
+        hasMoreNotifications: false,
+        isLoadingNotifications: false,
         feedBanner: nil,
         connectionStatus: .offline,
         composer: .default,
@@ -1374,6 +1818,10 @@ struct ViewSnapshot: Codable, Equatable {
         case typingUsers = "typing_users"
         case frequentReactions = "frequent_reactions"
         case animateGifs = "animate_gifs"
+        case notifications
+        case unreadNotifications = "unread_notifications"
+        case hasMoreNotifications = "has_more_notifications"
+        case isLoadingNotifications = "is_loading_notifications"
         case feedBanner = "feed_banner"
         case connectionStatus = "connection_status"
         case activeSheet = "active_sheet"
@@ -1408,6 +1856,10 @@ struct ViewSnapshot: Codable, Equatable {
         typingUsers: [String] = [],
         frequentReactions: [String] = [],
         animateGifs: Bool = true,
+        notifications: [NotificationItemModel] = [],
+        unreadNotifications: Int = 0,
+        hasMoreNotifications: Bool = false,
+        isLoadingNotifications: Bool = false,
         feedBanner: String?,
         connectionStatus: ConnectionStatus,
         composer: ComposerSnapshot,
@@ -1441,6 +1893,10 @@ struct ViewSnapshot: Codable, Equatable {
         self.typingUsers = typingUsers
         self.frequentReactions = frequentReactions
         self.animateGifs = animateGifs
+        self.notifications = notifications
+        self.unreadNotifications = unreadNotifications
+        self.hasMoreNotifications = hasMoreNotifications
+        self.isLoadingNotifications = isLoadingNotifications
         self.feedBanner = feedBanner
         self.connectionStatus = connectionStatus
         self.composer = composer
@@ -1477,6 +1933,10 @@ struct ViewSnapshot: Codable, Equatable {
         typingUsers = try c.decodeIfPresent([String].self, forKey: .typingUsers) ?? []
         frequentReactions = try c.decodeIfPresent([String].self, forKey: .frequentReactions) ?? []
         animateGifs = try c.decodeIfPresent(Bool.self, forKey: .animateGifs) ?? true
+        notifications = try c.decodeIfPresent([NotificationItemModel].self, forKey: .notifications) ?? []
+        unreadNotifications = try c.decodeIfPresent(Int.self, forKey: .unreadNotifications) ?? 0
+        hasMoreNotifications = try c.decodeIfPresent(Bool.self, forKey: .hasMoreNotifications) ?? false
+        isLoadingNotifications = try c.decodeIfPresent(Bool.self, forKey: .isLoadingNotifications) ?? false
         feedBanner = try c.decodeIfPresent(String.self, forKey: .feedBanner)
         connectionStatus = try c.decode(ConnectionStatus.self, forKey: .connectionStatus)
         composer = try c.decode(ComposerSnapshot.self, forKey: .composer)
@@ -1783,6 +2243,29 @@ enum HostEvent: Encodable {
     case loadMoreMembers
     case loadMoreThreads(channelId: String?)
     case setAnimateGifs(enabled: Bool)
+    case refreshNotifications
+    case loadMoreNotifications
+    case markNotificationsSeen
+    case clearNotifications
+    case openNotification(notificationId: String)
+    case openSpaceAdminSheet(spaceId: String)
+    case updateSpaceSettings(spaceId: String, name: String, description: String, requiresApprovalToJoin: Bool, linkEmbeds: Bool)
+    case createChannel(spaceId: String, name: String, kind: String, categoryRkey: String?, description: String?)
+    case updateChannel(spaceId: String, channelId: String, name: String, description: String?, categoryRkey: String?, removeCategory: Bool)
+    case deleteChannel(spaceId: String, channelId: String)
+    case createCategory(spaceId: String, name: String)
+    case updateCategory(spaceId: String, categoryRkey: String, name: String)
+    case deleteCategory(spaceId: String, categoryRkey: String)
+    case deleteInvitation(spaceId: String, code: String)
+    case kickMember(spaceId: String, did: String, reason: String?)
+    case banMember(spaceId: String, did: String, reason: String?, hideMessages: String?)
+    case unbanMember(spaceId: String, did: String, reason: String?)
+    case createRole(spaceId: String, name: String, color: String?, permissions: [String], hoisted: Bool, mentionable: Bool)
+    case updateRole(spaceId: String, roleRkey: String, name: String, color: String?, permissions: [String], hoisted: Bool, mentionable: Bool)
+    case deleteRole(spaceId: String, roleRkey: String)
+    case setMemberRoles(spaceId: String, did: String, roles: [String])
+    case approveApplication(spaceId: String, did: String)
+    case dismissApplication(spaceId: String, did: String)
 
     enum CodingKeys: String, CodingKey {
         case type, id, top, bottom, left, right, height, text, action, handle, url, identifier, index, description, pronouns, name, did
@@ -1813,7 +2296,15 @@ enum HostEvent: Encodable {
         case anchorMessageId = "anchor_message_id"
         case input, alt, spoiler, enabled
         case ownerDid = "owner_did"
+        case notificationId = "notification_id"
         case packRkey = "pack_rkey"
+        case requiresApprovalToJoin = "requires_approval_to_join"
+        case linkEmbeds = "link_embeds"
+        case kind, code, reason, color, permissions, hoisted, mentionable, roles
+        case categoryRkey = "category_rkey"
+        case removeCategory = "remove_category"
+        case hideMessages = "hide_messages"
+        case roleRkey = "role_rkey"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1971,6 +2462,113 @@ enum HostEvent: Encodable {
         case let .setAnimateGifs(enabled):
             try c.encode("set_animate_gifs", forKey: .type)
             try c.encode(enabled, forKey: .enabled)
+        case .refreshNotifications:
+            try c.encode("refresh_notifications", forKey: .type)
+        case .loadMoreNotifications:
+            try c.encode("load_more_notifications", forKey: .type)
+        case .markNotificationsSeen:
+            try c.encode("mark_notifications_seen", forKey: .type)
+        case .clearNotifications:
+            try c.encode("clear_notifications", forKey: .type)
+        case let .openNotification(notificationId):
+            try c.encode("open_notification", forKey: .type)
+            try c.encode(notificationId, forKey: .notificationId)
+        case let .openSpaceAdminSheet(spaceId):
+            try c.encode("open_space_admin_sheet", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+        case let .updateSpaceSettings(spaceId, name, description, requiresApprovalToJoin, linkEmbeds):
+            try c.encode("update_space_settings", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(name, forKey: .name)
+            try c.encode(description, forKey: .description)
+            try c.encode(requiresApprovalToJoin, forKey: .requiresApprovalToJoin)
+            try c.encode(linkEmbeds, forKey: .linkEmbeds)
+        case let .createChannel(spaceId, name, kind, categoryRkey, description):
+            try c.encode("create_channel", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(name, forKey: .name)
+            try c.encode(kind, forKey: .kind)
+            try c.encodeIfPresent(categoryRkey, forKey: .categoryRkey)
+            try c.encodeIfPresent(description, forKey: .description)
+        case let .updateChannel(spaceId, channelId, name, description, categoryRkey, removeCategory):
+            try c.encode("update_channel", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(channelId, forKey: .channelId)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(description, forKey: .description)
+            try c.encodeIfPresent(categoryRkey, forKey: .categoryRkey)
+            try c.encode(removeCategory, forKey: .removeCategory)
+        case let .deleteChannel(spaceId, channelId):
+            try c.encode("delete_channel", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(channelId, forKey: .channelId)
+        case let .createCategory(spaceId, name):
+            try c.encode("create_category", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(name, forKey: .name)
+        case let .updateCategory(spaceId, categoryRkey, name):
+            try c.encode("update_category", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(categoryRkey, forKey: .categoryRkey)
+            try c.encode(name, forKey: .name)
+        case let .deleteCategory(spaceId, categoryRkey):
+            try c.encode("delete_category", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(categoryRkey, forKey: .categoryRkey)
+        case let .deleteInvitation(spaceId, code):
+            try c.encode("delete_invitation", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(code, forKey: .code)
+        case let .kickMember(spaceId, did, reason):
+            try c.encode("kick_member", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(did, forKey: .did)
+            try c.encodeIfPresent(reason, forKey: .reason)
+        case let .banMember(spaceId, did, reason, hideMessages):
+            try c.encode("ban_member", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(did, forKey: .did)
+            try c.encodeIfPresent(reason, forKey: .reason)
+            try c.encodeIfPresent(hideMessages, forKey: .hideMessages)
+        case let .unbanMember(spaceId, did, reason):
+            try c.encode("unban_member", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(did, forKey: .did)
+            try c.encodeIfPresent(reason, forKey: .reason)
+        case let .createRole(spaceId, name, color, permissions, hoisted, mentionable):
+            try c.encode("create_role", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(color, forKey: .color)
+            try c.encode(permissions, forKey: .permissions)
+            try c.encode(hoisted, forKey: .hoisted)
+            try c.encode(mentionable, forKey: .mentionable)
+        case let .updateRole(spaceId, roleRkey, name, color, permissions, hoisted, mentionable):
+            try c.encode("update_role", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(roleRkey, forKey: .roleRkey)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(color, forKey: .color)
+            try c.encode(permissions, forKey: .permissions)
+            try c.encode(hoisted, forKey: .hoisted)
+            try c.encode(mentionable, forKey: .mentionable)
+        case let .deleteRole(spaceId, roleRkey):
+            try c.encode("delete_role", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(roleRkey, forKey: .roleRkey)
+        case let .setMemberRoles(spaceId, did, roles):
+            try c.encode("set_member_roles", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(did, forKey: .did)
+            try c.encode(roles, forKey: .roles)
+        case let .approveApplication(spaceId, did):
+            try c.encode("approve_application", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(did, forKey: .did)
+        case let .dismissApplication(spaceId, did):
+            try c.encode("dismiss_application", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(did, forKey: .did)
         }
     }
 }

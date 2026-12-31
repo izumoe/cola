@@ -173,6 +173,174 @@ sealed class HostEvent {
     data class SetAnimateGifs(val enabled: Boolean) : HostEvent()
 
     @Serializable
+    @SerialName("refresh_notifications")
+    data object RefreshNotifications : HostEvent()
+
+    @Serializable
+    @SerialName("load_more_notifications")
+    data object LoadMoreNotifications : HostEvent()
+
+    @Serializable
+    @SerialName("mark_notifications_seen")
+    data object MarkNotificationsSeen : HostEvent()
+
+    @Serializable
+    @SerialName("clear_notifications")
+    data object ClearNotifications : HostEvent()
+
+    @Serializable
+    @SerialName("open_notification")
+    data class OpenNotification(@SerialName("notification_id") val notificationId: String) : HostEvent()
+
+    @Serializable
+    @SerialName("open_space_admin_sheet")
+    data class OpenSpaceAdminSheet(@SerialName("space_id") val spaceId: String) : HostEvent()
+
+    @Serializable
+    @SerialName("update_space_settings")
+    data class UpdateSpaceSettings(
+        @SerialName("space_id") val spaceId: String,
+        val name: String,
+        val description: String,
+        @SerialName("requires_approval_to_join") val requiresApprovalToJoin: Boolean,
+        @SerialName("link_embeds") val linkEmbeds: Boolean,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("create_channel")
+    data class CreateChannel(
+        @SerialName("space_id") val spaceId: String,
+        val name: String,
+        val kind: String,
+        @SerialName("category_rkey") val categoryRkey: String? = null,
+        val description: String? = null,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("update_channel")
+    data class UpdateChannel(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("channel_id") val channelId: String,
+        val name: String,
+        val description: String? = null,
+        @SerialName("category_rkey") val categoryRkey: String? = null,
+        @SerialName("remove_category") val removeCategory: Boolean = false,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("delete_channel")
+    data class DeleteChannel(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("channel_id") val channelId: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("create_category")
+    data class CreateCategory(
+        @SerialName("space_id") val spaceId: String,
+        val name: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("update_category")
+    data class UpdateCategory(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("category_rkey") val categoryRkey: String,
+        val name: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("delete_category")
+    data class DeleteCategory(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("category_rkey") val categoryRkey: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("delete_invitation")
+    data class DeleteInvitation(
+        @SerialName("space_id") val spaceId: String,
+        val code: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("kick_member")
+    data class KickMember(
+        @SerialName("space_id") val spaceId: String,
+        val did: String,
+        val reason: String? = null,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("ban_member")
+    data class BanMember(
+        @SerialName("space_id") val spaceId: String,
+        val did: String,
+        val reason: String? = null,
+        @SerialName("hide_messages") val hideMessages: String? = null,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("unban_member")
+    data class UnbanMember(
+        @SerialName("space_id") val spaceId: String,
+        val did: String,
+        val reason: String? = null,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("create_role")
+    data class CreateRole(
+        @SerialName("space_id") val spaceId: String,
+        val name: String,
+        val color: String? = null,
+        val permissions: List<String> = emptyList(),
+        val hoisted: Boolean = false,
+        val mentionable: Boolean = false,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("update_role")
+    data class UpdateRole(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("role_rkey") val roleRkey: String,
+        val name: String,
+        val color: String? = null,
+        val permissions: List<String> = emptyList(),
+        val hoisted: Boolean = false,
+        val mentionable: Boolean = false,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("delete_role")
+    data class DeleteRole(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("role_rkey") val roleRkey: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("set_member_roles")
+    data class SetMemberRoles(
+        @SerialName("space_id") val spaceId: String,
+        val did: String,
+        val roles: List<String> = emptyList(),
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("approve_application")
+    data class ApproveApplication(
+        @SerialName("space_id") val spaceId: String,
+        val did: String,
+    ) : HostEvent()
+
+    @Serializable
+    @SerialName("dismiss_application")
+    data class DismissApplication(
+        @SerialName("space_id") val spaceId: String,
+        val did: String,
+    ) : HostEvent()
+
+    @Serializable
     @SerialName("channel_selected")
     data class ChannelSelected(
         @SerialName("space_id") val spaceId: String,
@@ -565,6 +733,12 @@ sealed class SheetPayload {
         @SerialName("status_emoji") val statusEmoji: String = "",
         @SerialName("is_bot") val isBot: Boolean = false,
         @SerialName("is_loading") val isLoading: Boolean = false,
+        @SerialName("space_id") val spaceId: String? = null,
+        @SerialName("can_kick") val canKick: Boolean = false,
+        @SerialName("can_ban") val canBan: Boolean = false,
+        @SerialName("can_manage_roles") val canManageRoles: Boolean = false,
+        @SerialName("member_roles") val memberRoles: List<String> = emptyList(),
+        @SerialName("space_roles") val spaceRoles: List<SpaceRoleModel> = emptyList(),
     ) : SheetPayload()
 
     @Serializable
@@ -585,8 +759,111 @@ sealed class SheetPayload {
         val error: String? = null,
         @SerialName("can_leave") val canLeave: Boolean = true,
         @SerialName("is_muted") val isMuted: Boolean = false,
+        @SerialName("can_manage_space") val canManageSpace: Boolean = false,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("space_admin")
+    data class SpaceAdmin(
+        @SerialName("space_id") val spaceId: String,
+        val name: String = "",
+        val description: String = "",
+        @SerialName("requires_approval_to_join") val requiresApprovalToJoin: Boolean = false,
+        @SerialName("link_embeds") val linkEmbeds: Boolean = true,
+        val permissions: SpaceAdminPermissionsModel = SpaceAdminPermissionsModel(),
+        val categories: List<SpaceCategoryModel> = emptyList(),
+        val channels: List<ChannelSummaryModel> = emptyList(),
+        val invitations: List<SpaceInvitationModel> = emptyList(),
+        val roles: List<SpaceRoleModel> = emptyList(),
+        val bans: List<BannedMemberModel> = emptyList(),
+        @SerialName("mod_log") val modLog: List<ModerationLogEntryModel> = emptyList(),
+        val applications: List<JoinApplicationModel> = emptyList(),
+        @SerialName("is_loading") val isLoading: Boolean = false,
+        @SerialName("is_busy") val isBusy: Boolean = false,
+        val error: String? = null,
     ) : SheetPayload()
 }
+
+@Serializable
+data class SpaceCategoryModel(
+    val rkey: String,
+    val name: String = "",
+    val position: Int = 0,
+)
+
+@Serializable
+data class SpaceInvitationModel(
+    val code: String,
+    @SerialName("created_by") val createdBy: String = "",
+    val active: Boolean = true,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("expires_at") val expiresAt: String? = null,
+    val uses: Int = 0,
+    @SerialName("max_uses") val maxUses: Int? = null,
+    @SerialName("skip_approval") val skipApproval: Boolean = false,
+)
+
+@Serializable
+data class SpaceRoleModel(
+    val rkey: String,
+    val name: String = "",
+    val color: String? = null,
+    val permissions: List<String> = emptyList(),
+    val position: Int = 0,
+    val hoisted: Boolean = false,
+    val mentionable: Boolean = false,
+    val protected: Boolean = false,
+    @SerialName("is_default") val isDefault: Boolean = false,
+    @SerialName("member_count") val memberCount: Int = 0,
+)
+
+@Serializable
+data class BannedMemberModel(
+    val did: String,
+    val handle: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    val reason: String? = null,
+    @SerialName("banned_by") val bannedBy: String = "",
+    @SerialName("banned_at") val bannedAt: String = "",
+)
+
+@Serializable
+data class ModerationLogEntryModel(
+    val rkey: String,
+    val action: String = "",
+    @SerialName("subject_did") val subjectDid: String = "",
+    @SerialName("subject_name") val subjectName: String = "",
+    val reason: String? = null,
+    @SerialName("created_by") val createdBy: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class JoinApplicationModel(
+    val did: String,
+    val handle: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    val dismissed: Boolean = false,
+)
+
+@Serializable
+data class SpaceAdminPermissionsModel(
+    @SerialName("can_manage_space") val canManageSpace: Boolean = false,
+    @SerialName("can_create_channel") val canCreateChannel: Boolean = false,
+    @SerialName("can_update_channel") val canUpdateChannel: Boolean = false,
+    @SerialName("can_delete_channel") val canDeleteChannel: Boolean = false,
+    @SerialName("can_manage_categories") val canManageCategories: Boolean = false,
+    @SerialName("can_manage_invites") val canManageInvites: Boolean = false,
+    @SerialName("can_kick") val canKick: Boolean = false,
+    @SerialName("can_ban") val canBan: Boolean = false,
+    @SerialName("can_unban") val canUnban: Boolean = false,
+    @SerialName("can_view_mod_log") val canViewModLog: Boolean = false,
+    @SerialName("can_manage_roles") val canManageRoles: Boolean = false,
+    @SerialName("can_manage_applications") val canManageApplications: Boolean = false,
+)
 
 @Serializable
 sealed class AuthStatus {
@@ -968,10 +1245,12 @@ data class RichTextSpanModel(
     val spoiler: Boolean = false,
     val heading: Boolean = false,
     val subtext: Boolean = false,
+    @SerialName("time_label") val timeLabel: String? = null,
     @SerialName("link_url") val linkUrl: String? = null,
     @SerialName("mention_kind") val mentionKind: MentionKindModel? = null,
     @SerialName("custom_emoji_uri") val customEmojiUri: String? = null,
     @SerialName("custom_emoji_url") val customEmojiUrl: String? = null,
+    @SerialName("custom_emoji_local_path") val customEmojiLocalPath: String? = null,
     @SerialName("custom_emoji_name") val customEmojiName: String? = null,
 )
 
@@ -1019,6 +1298,30 @@ data class DynamicPaletteModel(
 )
 
 @Serializable
+data class NotificationItemModel(
+    val id: String,
+    val kind: String,
+    @SerialName("author_did") val authorDid: String,
+    @SerialName("author_name") val authorName: String,
+    @SerialName("author_handle") val authorHandle: String = "",
+    @SerialName("author_avatar_url") val authorAvatarUrl: String? = null,
+    @SerialName("author_avatar_local_path") val authorAvatarLocalPath: String? = null,
+    @SerialName("space_id") val spaceId: String,
+    @SerialName("space_name") val spaceName: String,
+    @SerialName("channel_id") val channelId: String,
+    @SerialName("channel_name") val channelName: String,
+    @SerialName("thread_id") val threadId: String? = null,
+    @SerialName("thread_name") val threadName: String? = null,
+    @SerialName("message_id") val messageId: String? = null,
+    val preview: String = "",
+    @SerialName("rich_spans") val richSpans: List<RichTextSpanModel> = emptyList(),
+    @SerialName("mention_role") val mentionRole: String? = null,
+    val timestamp: String = "",
+    @SerialName("indexed_at") val indexedAt: String = "",
+    @SerialName("is_unread") val isUnread: Boolean = false,
+)
+
+@Serializable
 data class ViewSnapshot(
     val version: Long = 0,
     @SerialName("scroll_to_bottom_seq") val scrollToBottomSeq: Long = 0,
@@ -1048,6 +1351,10 @@ data class ViewSnapshot(
     @SerialName("typing_users") val typingUsers: List<String> = emptyList(),
     @SerialName("frequent_reactions") val frequentReactions: List<String> = emptyList(),
     @SerialName("animate_gifs") val animateGifs: Boolean = true,
+    val notifications: List<NotificationItemModel> = emptyList(),
+    @SerialName("unread_notifications") val unreadNotifications: Int = 0,
+    @SerialName("has_more_notifications") val hasMoreNotifications: Boolean = false,
+    @SerialName("is_loading_notifications") val isLoadingNotifications: Boolean = false,
     @SerialName("feed_banner") val feedBanner: String? = null,
     @SerialName("connection_status") val connectionStatus: ConnectionStatus = ConnectionStatus.OFFLINE,
     val composer: ComposerSnapshot = ComposerSnapshot(),

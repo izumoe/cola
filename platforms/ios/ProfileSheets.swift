@@ -274,6 +274,324 @@ struct MessageDetailSheetView: View {
     }
 }
 
+struct ColaRichTextPreview: View {
+    let text: String
+    let spans: [RichTextSpanModel]
+    let isDark: Bool
+    var lineLimit: Int = 2
+
+    @State private var emojiImages: [String: UIImage] = [:]
+
+    private var emojiTargets: [(key: String, localPath: String?, remoteUrl: String?)] {
+        var seen = Set<String>()
+        var out: [(String, String?, String?)] = []
+        for span in spans where span.customEmojiUrl != nil || span.customEmojiLocalPath != nil {
+            let key = span.customEmojiLocalPath ?? span.customEmojiUrl ?? ""
+            if !key.isEmpty && seen.insert(key).inserted {
+                out.append((key, span.customEmojiLocalPath, span.customEmojiUrl))
+            }
+        }
+        return out
+    }
+
+    private var taskId: String {
+        emojiTargets.map(\.key).joined(separator: "|")
+    }
+
+    var body: some View {
+        renderedText
+            .font(.cola(.subheadline))
+            .foregroundStyle(.primary.opacity(0.88))
+            .lineLimit(lineLimit)
+            .task(id: taskId) {
+                let targets = emojiTargets
+                guard !targets.isEmpty else { return }
+                var loaded: [String: UIImage] = [:]
+                for target in targets {
+                    guard let url = resolveMediaURL(localPath: target.localPath, remoteUrl: target.remoteUrl) else {
+                        continue
+                    }
+                    let cacheKey = url.absoluteString as NSString
+                    let rawImage: UIImage?
+                    if let cached = colaAnimatedImageCache.object(forKey: cacheKey) {
+                        rawImage = cached
+                    } else {
+                        rawImage = await Task.detached(priority: .userInitiated) {
+                            let data: Data?
+                            if url.isFileURL {
+                                data = try? Data(contentsOf: url)
+                            } else {
+                                data = try? await URLSession.shared.data(from: url).0
+                            }
+                            guard let data, data.count <= 4 * 1024 * 1024 else { return nil }
+                            return decodeColaImage(data: data)
+                        }.value
+                        if let rawImage {
+                            colaAnimatedImageCache.setObject(rawImage, forKey: cacheKey)
+                        }
+                    }
+                    if let rawImage {
+                        loaded[target.key] = Self.scaleInlineEmoji(rawImage, size: 16)
+                    }
+                }
+                if !loaded.isEmpty {
+                    emojiImages = loaded
+                }
+            }
+    }
+
+    private var renderedText: Text {
+        guard !spans.isEmpty else { return Text(text) }
+        let utf8 = text.utf8
+        let total = utf8.count
+        var cursor = 0
+        var result = Text("")
+
+        for span in spans.sorted(by: { $0.byteStart < $1.byteStart }) {
+            let start = max(0, min(span.byteStart, total))
+            let end = max(start, min(span.byteEnd, total))
+            if start > cursor, let plain = sliceUTF8(utf8, from: cursor, to: start) {
+                result = result + Text(plain)
+            }
+            if span.customEmojiUrl != nil || span.customEmojiLocalPath != nil {
+                let key = span.customEmojiLocalPath ?? span.customEmojiUrl ?? ""
+                if let img = emojiImages[key] {
+                    result = result + Text(Image(uiImage: img)).baselineOffset(-3)
+                } else {
+                    let fallback = span.customEmojiName.map { ":\($0.trimmingCharacters(in: CharacterSet(charactersIn: ":"))):" }
+                        ?? sliceUTF8(utf8, from: start, to: end)
+                        ?? ":emoji:"
+                    result = result + Text(fallback).foregroundStyle(.secondary)
+                }
+            } else if let rawSlice = sliceUTF8(utf8, from: start, to: end) {
+                let display = span.timeLabel ?? rawSlice
+                var attr = AttributedString(display)
+                if span.code {
+                    attr.backgroundColor = isDark
+                        ? Color.white.opacity(0.10)
+                        : Color.black.opacity(0.06)
+                } else if span.timeLabel != nil {
+                    attr.backgroundColor = isDark
+                        ? Color.white.opacity(0.12)
+                        : Color.black.opacity(0.07)
+                } else if span.spoiler {
+                    attr.backgroundColor = isDark
+                        ? Color.white.opacity(0.16)
+                        : Color.black.opacity(0.12)
+                }
+                var piece = Text(attr)
+                if span.code {
+                    piece = piece.font(.system(.footnote, design: .monospaced))
+                }
+                if span.bold || span.mentionKind != nil {
+                    piece = piece.bold()
+                }
+                if span.italic {
+                    piece = piece.italic()
+                }
+                if span.underline {
+                    piece = piece.underline()
+                }
+                if span.strikethrough {
+                    piece = piece.strikethrough()
+                }
+                if span.spoiler {
+                    piece = piece.foregroundStyle(.secondary)
+                } else if span.mentionKind != nil {
+                    piece = piece.foregroundStyle(ColaTheme.accent)
+                } else if span.linkUrl != nil {
+                    piece = piece.foregroundStyle(
+                        isDark ? Color(red: 0.35, green: 0.68, blue: 1.0) : .blue
+                    )
+                }
+                result = result + piece
+            }
+            cursor = max(cursor, end)
+        }
+        if cursor < total, let tail = sliceUTF8(utf8, from: cursor, to: total) {
+            result = result + Text(tail)
+        }
+        return result
+    }
+
+    private func sliceUTF8(_ utf8: String.UTF8View, from startByte: Int, to endByte: Int) -> String? {
+        guard startByte < endByte,
+              let s = utf8.index(utf8.startIndex, offsetBy: startByte, limitedBy: utf8.endIndex),
+              let e = utf8.index(utf8.startIndex, offsetBy: endByte, limitedBy: utf8.endIndex)
+        else { return nil }
+        return String(decoding: utf8[s..<e], as: UTF8.self)
+    }
+
+    private static func scaleInlineEmoji(_ source: UIImage, size: CGFloat) -> UIImage {
+        let frame = source.images?.first ?? source
+        let target = CGSize(width: size, height: size)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        return renderer.image { _ in
+            let w = frame.size.width
+            let h = frame.size.height
+            guard w > 0, h > 0 else {
+                frame.draw(in: CGRect(origin: .zero, size: target))
+                return
+            }
+            let scale = min(size / w, size / h)
+            let drawSize = CGSize(width: w * scale, height: h * scale)
+            let origin = CGPoint(x: (size - drawSize.width) / 2, y: (size - drawSize.height) / 2)
+            frame.draw(in: CGRect(origin: origin, size: drawSize))
+        }
+    }
+}
+
+struct NotificationsTabView: View {
+    let notifications: [NotificationItemModel]
+    let unreadCount: Int
+    let hasMore: Bool
+    let isLoading: Bool
+    let isDark: Bool
+    let onOpenNotification: (String) -> Void
+    let onEvent: (HostEvent) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if notifications.isEmpty && !isLoading {
+                    ContentUnavailableView(
+                        "No Notifications",
+                        systemImage: "bell.slash",
+                        description: Text("Mentions and replies will show up here.")
+                    )
+                } else {
+                    List {
+                        ForEach(Array(notifications.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                onOpenNotification(item.id)
+                            } label: {
+                                notificationRow(item)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(
+                                item.isUnread
+                                    ? ColaTheme.accent.opacity(isDark ? 0.10 : 0.08)
+                                    : Color.clear
+                            )
+                            .onAppear {
+                                if idx == notifications.count - 1 && hasMore && !isLoading {
+                                    onEvent(.loadMoreNotifications)
+                                }
+                            }
+                        }
+                        if isLoading {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                Spacer()
+                            }
+                            .listRowBackground(Color.clear)
+                        }
+                    }
+                    .listStyle(.plain)
+                    .refreshable {
+                        onEvent(.refreshNotifications)
+                    }
+                }
+            }
+            .background(ColaTheme.surface(isDark: isDark))
+            .navigationTitle("Notifications")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        onEvent(.markNotificationsSeen)
+                    } label: {
+                        Image(systemName: "checkmark.circle")
+                    }
+                    .disabled(unreadCount == 0 && notifications.allSatisfy { !$0.isUnread })
+                    .accessibilityLabel("Mark all read")
+
+                    Button(role: .destructive) {
+                        onEvent(.clearNotifications)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .disabled(notifications.isEmpty)
+                    .accessibilityLabel("Clear notifications")
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Color.clear.frame(height: 84)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func notificationRow(_ item: NotificationItemModel) -> some View {
+        let actionLabel: String = {
+            switch item.kind.lowercased() {
+            case "reply":
+                return "replied"
+            case "mention":
+                if let role = item.mentionRole, !role.isEmpty {
+                    return "mentioned @\(role)"
+                }
+                return "mentioned you"
+            default:
+                return "posted"
+            }
+        }()
+        let contextLabel: String = {
+            if let t = item.threadName, !t.isEmpty {
+                return "\(t) · \(item.spaceName)"
+            }
+            return "#\(item.channelName) · \(item.spaceName)"
+        }()
+
+        HStack(alignment: .top, spacing: 10) {
+            ColaAvatarView(
+                initials: String(item.authorName.prefix(2)).uppercased(),
+                remoteUrl: item.authorAvatarUrl,
+                localPath: item.authorAvatarLocalPath,
+                size: 38,
+                cornerRadius: 19,
+                background: ColaTheme.accent
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(item.authorName)
+                        .font(.cola(.subheadline, weight: .semibold))
+                        .lineLimit(1)
+                    Text(actionLabel)
+                        .font(.cola(.caption))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(item.timestamp)
+                        .font(.cola(.caption2))
+                        .foregroundStyle(.secondary)
+                    if item.isUnread {
+                        Circle()
+                            .fill(ColaTheme.accent)
+                            .frame(width: 8, height: 8)
+                    }
+                }
+                Text(contextLabel)
+                    .font(.cola(.caption2, weight: .medium))
+                    .foregroundStyle(ColaTheme.accent)
+                    .lineLimit(1)
+                if !item.preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ColaRichTextPreview(
+                        text: item.preview,
+                        spans: item.richSpans,
+                        isDark: isDark,
+                        lineLimit: 2
+                    )
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 struct AccountProfileSheetView: View {
     let displayName: String
     let handle: String
@@ -291,8 +609,12 @@ struct AccountProfileSheetView: View {
     let pdsUrl: String
     let appviewUrl: String
     let authMethodLabel: String
+    var onOpenSettings: (() -> Void)? = nil
     let onAction: (SheetAction) -> Void
     let onEvent: (HostEvent) -> Void
+
+    @State private var statusEmojiDraft: String = ""
+    @State private var statusTextDraft: String = ""
 
     var body: some View {
         let accent = colaColor(fromHex: accentColor) ?? ColaTheme.accent
@@ -303,6 +625,22 @@ struct AccountProfileSheetView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if let onOpenSettings {
+                    HStack {
+                        Text("Profile")
+                            .font(.cola(.title3, weight: .bold))
+                        Spacer()
+                        Button(action: onOpenSettings) {
+                            PhosphorIcon(name: "ic_phosphor_gear_six", size: 20)
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 38)
+                                .background(Circle().fill(Color.secondary.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Settings")
+                    }
+                }
+
                 ZStack(alignment: .bottomLeading) {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(banner)
@@ -377,6 +715,50 @@ struct AccountProfileSheetView: View {
                         .buttonStyle(.plain)
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Custom Status")
+                        .font(.cola(.caption, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        TextField("😊", text: $statusEmojiDraft)
+                            .frame(width: 48)
+                            .multilineTextAlignment(.center)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        TextField("What's your status?", text: $statusTextDraft)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    HStack(spacing: 8) {
+                        Button("Save Status") {
+                            onEvent(.setOnlineStatus(
+                                onlineState: onlineState,
+                                statusText: statusTextDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                                statusEmoji: statusEmojiDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            ))
+                        }
+                        .buttonStyle(.bordered)
+                        if !statusLine.isEmpty || !statusTextDraft.isEmpty || !statusEmojiDraft.isEmpty {
+                            Button("Clear", role: .destructive) {
+                                statusEmojiDraft = ""
+                                statusTextDraft = ""
+                                onEvent(.setOnlineStatus(onlineState: onlineState, statusText: "", statusEmoji: ""))
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        Spacer()
+                    }
+                }
+                .padding(12)
+                .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                .onAppear {
+                    statusEmojiDraft = statusEmoji
+                    statusTextDraft = statusText
+                }
+                .onChange(of: statusText) { _, next in statusTextDraft = next }
+                .onChange(of: statusEmoji) { _, next in statusEmojiDraft = next }
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Auth: \(authMethodLabel)")
@@ -1637,7 +2019,21 @@ struct UserProfileSheetView: View {
     let statusEmoji: String
     let isBot: Bool
     let isLoading: Bool
+    var spaceId: String? = nil
+    var canKick: Bool = false
+    var canBan: Bool = false
+    var canManageRoles: Bool = false
+    var memberRoles: [String] = []
+    var spaceRoles: [SpaceRoleModel] = []
     let onAction: (SheetAction) -> Void
+    var onEvent: ((HostEvent) -> Void)? = nil
+
+    @State private var selectedRoles: Set<String> = []
+    @State private var showKickAlert = false
+    @State private var kickReason = ""
+    @State private var showBanSheet = false
+    @State private var banReason = ""
+    @State private var banHideMessages = ""
 
     private var customStatus: String {
         [statusEmoji.trimmingCharacters(in: .whitespaces), statusText.trimmingCharacters(in: .whitespaces)]
@@ -1740,10 +2136,141 @@ struct UserProfileSheetView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .padding(.top, 8)
+
+                    if let spaceId, (canManageRoles || canKick || canBan), let onEvent {
+                        Divider().padding(.vertical, 6)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Moderation")
+                                .font(.cola(.subheadline, weight: .semibold))
+
+                            if canManageRoles && !spaceRoles.isEmpty {
+                                Text("Roles")
+                                    .font(.cola(.caption))
+                                    .foregroundStyle(.secondary)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                                    ForEach(spaceRoles.filter { !$0.protected && !$0.isDefault }) { role in
+                                        let isOn = selectedRoles.contains(role.rkey)
+                                        Button {
+                                            if isOn {
+                                                selectedRoles.remove(role.rkey)
+                                            } else {
+                                                selectedRoles.insert(role.rkey)
+                                            }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Circle()
+                                                    .fill(colorFromHex(role.color) ?? ColaTheme.accent)
+                                                    .frame(width: 8, height: 8)
+                                                Text(role.name)
+                                                    .font(.cola(.caption, weight: isOn ? .semibold : .regular))
+                                                    .lineLimit(1)
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 7)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .fill(isOn ? ColaTheme.accent.opacity(0.20) : Color.primary.opacity(0.06))
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .stroke(isOn ? ColaTheme.accent : Color.clear, lineWidth: 1)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                Button("Save roles") {
+                                    let defaultKeys = spaceRoles.filter { $0.isDefault }.map(\.rkey)
+                                    let combined = Array(selectedRoles.union(defaultKeys))
+                                    onEvent(.setMemberRoles(spaceId: spaceId, did: did, roles: combined))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(ColaTheme.accent)
+                                .controlSize(.small)
+                            }
+
+                            if canKick || canBan {
+                                HStack(spacing: 8) {
+                                    if canKick {
+                                        Button("Kick", role: .destructive) {
+                                            kickReason = ""
+                                            showKickAlert = true
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .frame(maxWidth: .infinity)
+                                    }
+                                    if canBan {
+                                        Button("Ban", role: .destructive) {
+                                            banReason = ""
+                                            banHideMessages = ""
+                                            showBanSheet = true
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(.red)
+                                        .frame(maxWidth: .infinity)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear { selectedRoles = Set(memberRoles) }
+        .onChange(of: memberRoles) { _, next in selectedRoles = Set(next) }
+        .alert("Kick \(displayName)?", isPresented: $showKickAlert) {
+            TextField("Reason (optional)", text: $kickReason)
+            Button("Cancel", role: .cancel) {}
+            Button("Kick", role: .destructive) {
+                if let spaceId {
+                    onEvent?(.kickMember(
+                        spaceId: spaceId,
+                        did: did,
+                        reason: kickReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : kickReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    ))
+                }
+            }
+        }
+        .sheet(isPresented: $showBanSheet) {
+            NavigationStack {
+                Form {
+                    Section("Ban \(displayName)") {
+                        TextField("Reason (optional)", text: $banReason)
+                        Picker("Hide recent messages", selection: $banHideMessages) {
+                            Text("Don't hide").tag("")
+                            Text("Last hour").tag("lastHour")
+                            Text("Last day").tag("lastDay")
+                            Text("Last week").tag("lastWeek")
+                            Text("All").tag("all")
+                        }
+                    }
+                }
+                .navigationTitle("Ban Member")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showBanSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Ban", role: .destructive) {
+                            if let spaceId {
+                                let cleanReason = banReason.trimmingCharacters(in: .whitespacesAndNewlines)
+                                onEvent?(.banMember(
+                                    spaceId: spaceId,
+                                    did: did,
+                                    reason: cleanReason.isEmpty ? nil : cleanReason,
+                                    hideMessages: banHideMessages.isEmpty ? nil : banHideMessages
+                                ))
+                            }
+                            showBanSheet = false
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
     }
 }
 
@@ -1763,7 +2290,9 @@ struct SpaceInfoSheetView: View {
     let error: String?
     let canLeave: Bool
     var isMuted: Bool = false
+    var canManageSpace: Bool = false
     let onAction: (SheetAction) -> Void
+    var onEvent: ((HostEvent) -> Void)? = nil
 
     @State private var confirmLeave = false
 
@@ -1857,6 +2386,17 @@ struct SpaceInfoSheetView: View {
                         .foregroundStyle(.red)
                 }
 
+                if canManageSpace, let onEvent {
+                    Button {
+                        onEvent(.openSpaceAdminSheet(spaceId: spaceId))
+                    } label: {
+                        Label("Manage Space", systemImage: "gearshape")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isLeaving || isCreatingInvite)
+                }
+
                 Button(isMuted ? "Unmute Space" : "Mute Space") {
                     onAction(.toggleMuteSpace(spaceId: spaceId))
                 }
@@ -1893,5 +2433,674 @@ struct SpaceInfoSheetView: View {
         } message: {
             Text("You will leave \(name). You can rejoin later with an invite link.")
         }
+    }
+}
+
+private enum SpaceAdminTab: String, CaseIterable, Identifiable {
+    case settings = "Settings"
+    case channels = "Channels"
+    case roles = "Roles"
+    case moderation = "Moderation"
+    var id: String { rawValue }
+}
+
+private let colaAdminPermissions: [(key: String, label: String)] = [
+    ("community.admin", "Administrator"),
+    ("community.manage", "Manage space"),
+    ("channel.create", "Create channels"),
+    ("channel.update", "Edit channels"),
+    ("channel.delete", "Delete channels"),
+    ("category.create", "Create categories"),
+    ("category.update", "Edit categories"),
+    ("category.delete", "Delete categories"),
+    ("invitation.create", "Create invites"),
+    ("invitation.delete", "Revoke invites"),
+    ("member.kick", "Kick members"),
+    ("member.ban", "Ban members"),
+    ("member.unban", "Unban members"),
+    ("moderation.viewLog", "View mod log"),
+    ("role.manage", "Manage roles"),
+    ("approval.manage", "Manage join requests"),
+]
+
+private let colaRoleColorSwatches: [String] = [
+    "#5865F2", "#23A55A", "#F59E0B", "#E91E63", "#00A8FC", "#9B59B6", "#ED4245",
+]
+
+struct SpaceAdminSheetView: View {
+    let spaceId: String
+    let name: String
+    let descriptionText: String
+    let requiresApprovalToJoin: Bool
+    let linkEmbeds: Bool
+    let permissions: SpaceAdminPermissionsModel
+    let categories: [SpaceCategoryModel]
+    let channels: [ChannelSummaryModel]
+    let invitations: [SpaceInvitationModel]
+    let roles: [SpaceRoleModel]
+    let bans: [BannedMemberModel]
+    let modLog: [ModerationLogEntryModel]
+    let applications: [JoinApplicationModel]
+    let isLoading: Bool
+    let isBusy: Bool
+    let error: String?
+    let onAction: (SheetAction) -> Void
+    let onEvent: (HostEvent) -> Void
+
+    @State private var selectedTab: SpaceAdminTab = .settings
+    @State private var draftName = ""
+    @State private var draftDescription = ""
+    @State private var draftRequiresApproval = false
+    @State private var draftLinkEmbeds = true
+
+    @State private var newCategoryName = ""
+    @State private var editingCategory: SpaceCategoryModel? = nil
+    @State private var editingCategoryName = ""
+
+    @State private var showChannelEditor = false
+    @State private var editingChannel: ChannelSummaryModel? = nil
+    @State private var channelName = ""
+    @State private var channelTopic = ""
+    @State private var channelKind = "text"
+    @State private var channelCategoryRkey = ""
+
+    @State private var showRoleEditor = false
+    @State private var editingRole: SpaceRoleModel? = nil
+    @State private var roleName = ""
+    @State private var roleColor = "#5865F2"
+    @State private var roleHoisted = false
+    @State private var roleMentionable = false
+    @State private var rolePermissions: Set<String> = []
+
+    private var availableTabs: [SpaceAdminTab] {
+        var tabs: [SpaceAdminTab] = []
+        if permissions.canManageSpace || permissions.canManageInvites {
+            tabs.append(.settings)
+        }
+        if permissions.canCreateChannel || permissions.canUpdateChannel || permissions.canDeleteChannel || permissions.canManageCategories {
+            tabs.append(.channels)
+        }
+        if permissions.canManageRoles {
+            tabs.append(.roles)
+        }
+        if permissions.canManageApplications || permissions.canBan || permissions.canUnban || permissions.canViewModLog {
+            tabs.append(.moderation)
+        }
+        return tabs.isEmpty ? [.settings] : tabs
+    }
+
+    private func roleColorValue(_ hex: String?) -> Color {
+        guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#")),
+              raw.count == 6,
+              let val = UInt32(raw, radix: 16) else { return ColaTheme.accent }
+        return Color(
+            red: Double((val >> 16) & 0xFF) / 255.0,
+            green: Double((val >> 8) & 0xFF) / 255.0,
+            blue: Double(val & 0xFF) / 255.0
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Manage Space")
+                    .font(.cola(.title3, weight: .bold))
+                Spacer()
+                if isLoading || isBusy {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            if availableTabs.count > 1 {
+                Picker("Section", selection: $selectedTab) {
+                    ForEach(availableTabs) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            if let error, !error.isEmpty {
+                Text(error)
+                    .font(.cola(.caption))
+                    .foregroundStyle(.red)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.red.opacity(0.10))
+                    )
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch selectedTab {
+                    case .settings:
+                        settingsSection
+                    case .channels:
+                        channelsSection
+                    case .roles:
+                        rolesSection
+                    case .moderation:
+                        moderationSection
+                    }
+                }
+                .padding(.bottom, 24)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear {
+            draftName = name
+            draftDescription = descriptionText
+            draftRequiresApproval = requiresApprovalToJoin
+            draftLinkEmbeds = linkEmbeds
+            if let first = availableTabs.first, !availableTabs.contains(selectedTab) {
+                selectedTab = first
+            }
+        }
+        .onChange(of: name) { _, next in draftName = next }
+        .onChange(of: descriptionText) { _, next in draftDescription = next }
+        .onChange(of: requiresApprovalToJoin) { _, next in draftRequiresApproval = next }
+        .onChange(of: linkEmbeds) { _, next in draftLinkEmbeds = next }
+        .alert("Rename Category", isPresented: Binding(get: { editingCategory != nil }, set: { if !$0 { editingCategory = nil } })) {
+            TextField("Category name", text: $editingCategoryName)
+            Button("Cancel", role: .cancel) { editingCategory = nil }
+            Button("Save") {
+                if let cat = editingCategory {
+                    onEvent(.updateCategory(spaceId: spaceId, categoryRkey: cat.rkey, name: editingCategoryName))
+                }
+                editingCategory = nil
+            }
+        }
+        .sheet(isPresented: $showChannelEditor) {
+            channelEditorSheet
+        }
+        .sheet(isPresented: $showRoleEditor) {
+            roleEditorSheet
+        }
+    }
+
+    @ViewBuilder
+    private var settingsSection: some View {
+        if permissions.canManageSpace {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Space settings")
+                    .font(.cola(.subheadline, weight: .semibold))
+                TextField("Name", text: $draftName)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Description", text: $draftDescription, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                Toggle("Require approval to join", isOn: $draftRequiresApproval)
+                Toggle("Link embeds", isOn: $draftLinkEmbeds)
+                Button("Save settings") {
+                    onEvent(.updateSpaceSettings(
+                        spaceId: spaceId,
+                        name: draftName,
+                        description: draftDescription,
+                        requiresApprovalToJoin: draftRequiresApproval,
+                        linkEmbeds: draftLinkEmbeds
+                    ))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(ColaTheme.accent)
+                .disabled(isBusy)
+            }
+        }
+
+        if permissions.canManageInvites {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Invitations")
+                        .font(.cola(.subheadline, weight: .semibold))
+                    Spacer()
+                    Button("Create invite") {
+                        onAction(.createSpaceInvite(spaceId: spaceId))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                if invitations.isEmpty {
+                    Text("No active invitations.")
+                        .font(.cola(.caption))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(invitations) { inv in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(inv.code)
+                                    .font(.cola(.subheadline, weight: .medium))
+                                let usage = inv.maxUses.map { "\(inv.uses)/\($0) uses" } ?? "\(inv.uses) uses"
+                                Text(usage)
+                                    .font(.cola(.caption2))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Copy") {
+                                onAction(.copyText(text: "https://colibri.social/invite/\(inv.code)"))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Button("Revoke", role: .destructive) {
+                                onEvent(.deleteInvitation(spaceId: spaceId, code: inv.code))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var channelsSection: some View {
+        if permissions.canManageCategories {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Categories")
+                    .font(.cola(.subheadline, weight: .semibold))
+                HStack {
+                    TextField("New category", text: $newCategoryName)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add") {
+                        let trimmed = newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        onEvent(.createCategory(spaceId: spaceId, name: trimmed))
+                        newCategoryName = ""
+                    }
+                    .buttonStyle(.bordered)
+                }
+                ForEach(categories) { cat in
+                    HStack {
+                        Text(cat.name)
+                            .font(.cola(.subheadline))
+                        Spacer()
+                        Button("Rename") {
+                            editingCategory = cat
+                            editingCategoryName = cat.name
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("Delete", role: .destructive) {
+                            onEvent(.deleteCategory(spaceId: spaceId, categoryRkey: cat.rkey))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                }
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Channels")
+                    .font(.cola(.subheadline, weight: .semibold))
+                Spacer()
+                if permissions.canCreateChannel {
+                    Button("New channel") {
+                        editingChannel = nil
+                        channelName = ""
+                        channelTopic = ""
+                        channelKind = "text"
+                        channelCategoryRkey = ""
+                        showChannelEditor = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            ForEach(channels) { ch in
+                HStack(spacing: 8) {
+                    Image(systemName: ch.kind == .voice ? "speaker.wave.2" : "number")
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(ch.name)
+                            .font(.cola(.subheadline, weight: .medium))
+                        if let cat = ch.categoryName, !cat.isEmpty {
+                            Text(cat)
+                                .font(.cola(.caption2))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if permissions.canUpdateChannel {
+                        Button("Edit") {
+                            editingChannel = ch
+                            channelName = ch.name
+                            channelTopic = ch.topic
+                            channelKind = ch.kind == .voice ? "voice" : "text"
+                            channelCategoryRkey = ch.categoryId ?? ""
+                            showChannelEditor = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    if permissions.canDeleteChannel {
+                        Button("Delete", role: .destructive) {
+                            onEvent(.deleteChannel(spaceId: spaceId, channelId: ch.id))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var rolesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Roles")
+                    .font(.cola(.subheadline, weight: .semibold))
+                Spacer()
+                Button("New role") {
+                    editingRole = nil
+                    roleName = ""
+                    roleColor = "#5865F2"
+                    roleHoisted = false
+                    roleMentionable = false
+                    rolePermissions = []
+                    showRoleEditor = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            ForEach(roles) { role in
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(roleColorValue(role.color))
+                        .frame(width: 12, height: 12)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(role.name)
+                                .font(.cola(.subheadline, weight: .medium))
+                            if role.protected {
+                                Text("Protected")
+                                    .font(.cola(.caption2))
+                                    .foregroundStyle(.secondary)
+                            } else if role.isDefault {
+                                Text("Default")
+                                    .font(.cola(.caption2))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Text("\(role.memberCount) members · \(role.permissions.count) permissions")
+                            .font(.cola(.caption2))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !role.protected {
+                        Button("Edit") {
+                            editingRole = role
+                            roleName = role.name
+                            roleColor = role.color ?? "#5865F2"
+                            roleHoisted = role.hoisted
+                            roleMentionable = role.mentionable
+                            rolePermissions = Set(role.permissions)
+                            showRoleEditor = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        if !role.isDefault {
+                            Button("Delete", role: .destructive) {
+                                onEvent(.deleteRole(spaceId: spaceId, roleRkey: role.rkey))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var moderationSection: some View {
+        if permissions.canManageApplications {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Join applications")
+                    .font(.cola(.subheadline, weight: .semibold))
+                if applications.isEmpty {
+                    Text("No pending applications.")
+                        .font(.cola(.caption))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(applications) { app in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.displayName)
+                                    .font(.cola(.subheadline, weight: .medium))
+                                Text("@\(app.handle) · \(app.createdAt)")
+                                    .font(.cola(.caption2))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Approve") {
+                                onEvent(.approveApplication(spaceId: spaceId, did: app.did))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(ColaTheme.accent)
+                            .controlSize(.small)
+                            Button("Dismiss") {
+                                onEvent(.dismissApplication(spaceId: spaceId, did: app.did))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    }
+                }
+            }
+        }
+
+        if permissions.canBan || permissions.canUnban {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Bans")
+                    .font(.cola(.subheadline, weight: .semibold))
+                if bans.isEmpty {
+                    Text("No banned members.")
+                        .font(.cola(.caption))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(bans) { ban in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ban.displayName)
+                                    .font(.cola(.subheadline, weight: .medium))
+                                Text(ban.reason ?? "@\(ban.handle)")
+                                    .font(.cola(.caption2))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if permissions.canUnban {
+                                Button("Unban") {
+                                    onEvent(.unbanMember(spaceId: spaceId, did: ban.did, reason: nil))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    }
+                }
+            }
+        }
+
+        if permissions.canViewModLog {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Moderation log")
+                    .font(.cola(.subheadline, weight: .semibold))
+                if modLog.isEmpty {
+                    Text("No moderation entries yet.")
+                        .font(.cola(.caption))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(modLog) { entry in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text("\(entry.action.capitalized) · \(entry.subjectName)")
+                                    .font(.cola(.subheadline, weight: .medium))
+                                Spacer()
+                                Text(entry.createdAt)
+                                    .font(.cola(.caption2))
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let reason = entry.reason, !reason.isEmpty {
+                                Text(reason)
+                                    .font(.cola(.caption))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    }
+                }
+            }
+        }
+    }
+
+    private var channelEditorSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Channel") {
+                    TextField("Name", text: $channelName)
+                    TextField("Topic (optional)", text: $channelTopic)
+                    if editingChannel == nil {
+                        Picker("Type", selection: $channelKind) {
+                            Text("Text").tag("text")
+                            Text("Voice").tag("voice")
+                        }
+                    }
+                    Picker("Category", selection: $channelCategoryRkey) {
+                        Text("Uncategorized").tag("")
+                        ForEach(categories) { cat in
+                            Text(cat.name).tag(cat.rkey)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(editingChannel == nil ? "New Channel" : "Edit Channel")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showChannelEditor = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let cleanName = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanTopic = channelTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let existing = editingChannel {
+                            onEvent(.updateChannel(
+                                spaceId: spaceId,
+                                channelId: existing.id,
+                                name: cleanName,
+                                description: cleanTopic,
+                                categoryRkey: channelCategoryRkey.isEmpty ? nil : channelCategoryRkey,
+                                removeCategory: channelCategoryRkey.isEmpty
+                            ))
+                        } else {
+                            onEvent(.createChannel(
+                                spaceId: spaceId,
+                                name: cleanName,
+                                kind: channelKind,
+                                categoryRkey: channelCategoryRkey.isEmpty ? nil : channelCategoryRkey,
+                                description: cleanTopic.isEmpty ? nil : cleanTopic
+                            ))
+                        }
+                        showChannelEditor = false
+                    }
+                    .disabled(channelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var roleEditorSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Details") {
+                    TextField("Role name", text: $roleName)
+                    HStack(spacing: 10) {
+                        ForEach(colaRoleColorSwatches, id: \.self) { hex in
+                            Button {
+                                roleColor = hex
+                            } label: {
+                                Circle()
+                                    .fill(roleColorValue(hex))
+                                    .frame(width: 26, height: 26)
+                                    .overlay(
+                                        Circle().stroke(Color.primary, lineWidth: roleColor == hex ? 2.5 : 0)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Toggle("Display separately", isOn: $roleHoisted)
+                    Toggle("Allow @mentions", isOn: $roleMentionable)
+                }
+                Section("Permissions") {
+                    ForEach(colaAdminPermissions, id: \.key) { perm in
+                        Toggle(perm.label, isOn: Binding(
+                            get: { rolePermissions.contains(perm.key) },
+                            set: { on in
+                                if on {
+                                    rolePermissions.insert(perm.key)
+                                } else {
+                                    rolePermissions.remove(perm.key)
+                                }
+                            }
+                        ))
+                    }
+                }
+            }
+            .navigationTitle(editingRole == nil ? "New Role" : "Edit Role")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showRoleEditor = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let cleanName = roleName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let existing = editingRole {
+                            onEvent(.updateRole(
+                                spaceId: spaceId,
+                                roleRkey: existing.rkey,
+                                name: cleanName,
+                                color: roleColor,
+                                permissions: Array(rolePermissions),
+                                hoisted: roleHoisted,
+                                mentionable: roleMentionable
+                            ))
+                        } else {
+                            onEvent(.createRole(
+                                spaceId: spaceId,
+                                name: cleanName,
+                                color: roleColor,
+                                permissions: Array(rolePermissions),
+                                hoisted: roleHoisted,
+                                mentionable: roleMentionable
+                            ))
+                        }
+                        showRoleEditor = false
+                    }
+                    .disabled(roleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.large])
     }
 }

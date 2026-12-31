@@ -2,8 +2,9 @@
 
 use crate::auth::AuthSession;
 use crate::models::{
-    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, Channel, ChannelKind,
-    MemberProfile, Message, MessageReplyRef, Reaction, Space, TextFacet, ThreadAnchor,
+    Attachment, AttachmentKind, AuthorProfile, BannedMember, BridgeAttribution, Channel,
+    ChannelKind, JoinApplication, MemberProfile, Message, MessageReplyRef, ModerationLogEntry,
+    Reaction, Space, SpaceCategory, SpaceInvitation, SpaceRole, TextFacet, ThreadAnchor,
     ThreadSummary,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,6 +48,10 @@ impl MockColaClient {
                 member_count: 148,
                 icon_url: None,
                 banner_url: None,
+                is_owner: true,
+                permissions: vec!["community.admin".to_string()],
+                requires_approval_to_join: false,
+                link_embeds: true,
             },
             Space {
                 id: "space-design".to_string(),
@@ -57,6 +62,10 @@ impl MockColaClient {
                 member_count: 42,
                 icon_url: None,
                 banner_url: None,
+                is_owner: false,
+                permissions: Vec::new(),
+                requires_approval_to_join: false,
+                link_embeds: true,
             },
         ]
     }
@@ -419,6 +428,11 @@ impl MockColaClient {
                 }
                 .to_string(),
                 is_bot: a.role_badge.as_deref() == Some("BOT"),
+                roles: if i == 0 {
+                    vec!["moderator".to_string(), "members".to_string()]
+                } else {
+                    vec!["members".to_string()]
+                },
             })
             .collect()
     }
@@ -474,6 +488,58 @@ impl MockColaClient {
                     "at://did:plc:demo/blue.moji.collection.item/neocat_cofe".to_string(),
                 ],
                 follow_rkey: Some("demo-follow-reactions".to_string()),
+            },
+        ]
+    }
+
+    pub fn seed_notifications(&self) -> Vec<crate::models::NotificationItem> {
+        let msgs = self.seed_messages_for_channel("chan-general");
+        let first_id = msgs.last().map(|m| m.id.clone());
+        let reply_id = msgs.get(msgs.len().saturating_sub(2)).map(|m| m.id.clone());
+        vec![
+            crate::models::NotificationItem {
+                id: "notif-demo-mention".to_string(),
+                kind: "mention".to_string(),
+                author_did: "did:plc:alice".to_string(),
+                author_name: "Alice".to_string(),
+                author_handle: "alice.bsky.social".to_string(),
+                author_avatar_url: None,
+                community_did: "space-atmosphere".to_string(),
+                channel_id: "chan-general".to_string(),
+                thread_id: None,
+                thread_name: None,
+                message_id: first_id,
+                message_text: "hey @you.colibri.social check out the new notifications inbox!"
+                    .to_string(),
+                facets: vec![crate::models::TextFacet {
+                    byte_start: 4,
+                    byte_end: 23,
+                    features: vec![crate::models::FacetFeature::Mention {
+                        did: "did:plc:demo-you".to_string(),
+                    }],
+                }],
+                mention_role: None,
+                indexed_at: "2026-12-30T23:55:00Z".to_string(),
+                seen_at: None,
+            },
+            crate::models::NotificationItem {
+                id: "notif-demo-reply".to_string(),
+                kind: "reply".to_string(),
+                author_did: "did:plc:bob".to_string(),
+                author_name: "Bob".to_string(),
+                author_handle: "bob.colibri.social".to_string(),
+                author_avatar_url: None,
+                community_did: "space-design".to_string(),
+                channel_id: "chan-design".to_string(),
+                thread_id: None,
+                thread_name: None,
+                message_id: reply_id,
+                message_text: "love the cleaner bottom bar with inbox + profile settings."
+                    .to_string(),
+                facets: Vec::new(),
+                mention_role: None,
+                indexed_at: "2026-12-30T22:10:00Z".to_string(),
+                seen_at: Some("2026-12-30T22:20:00Z".to_string()),
             },
         ]
     }
@@ -731,5 +797,121 @@ impl SeedSpec {
                 external_author: external_author.to_string(),
             }),
         }
+    }
+}
+
+impl MockColaClient {
+    pub fn seed_categories_for_space(&self, space_id: &str) -> Vec<SpaceCategory> {
+        if space_id == "space-design" {
+            vec![SpaceCategory {
+                rkey: "cat-product".to_string(),
+                name: "Product".to_string(),
+                position: 0,
+            }]
+        } else {
+            vec![SpaceCategory {
+                rkey: "cat-core".to_string(),
+                name: "Core".to_string(),
+                position: 0,
+            }]
+        }
+    }
+
+    pub fn seed_roles_for_space(&self, _space_id: &str) -> Vec<SpaceRole> {
+        vec![
+            SpaceRole {
+                rkey: "owner".to_string(),
+                name: "Owner".to_string(),
+                color: Some("#F59E0B".to_string()),
+                permissions: vec!["community.admin".to_string()],
+                position: 100,
+                hoisted: true,
+                mentionable: false,
+                protected: true,
+                is_default: false,
+                member_count: 1,
+            },
+            SpaceRole {
+                rkey: "moderator".to_string(),
+                name: "Moderator".to_string(),
+                color: Some("#5865F2".to_string()),
+                permissions: vec![
+                    "member.kick".to_string(),
+                    "member.ban".to_string(),
+                    "moderation.viewLog".to_string(),
+                    "approval.manage".to_string(),
+                ],
+                position: 50,
+                hoisted: true,
+                mentionable: true,
+                protected: false,
+                is_default: false,
+                member_count: 2,
+            },
+            SpaceRole {
+                rkey: "members".to_string(),
+                name: "Members".to_string(),
+                color: None,
+                permissions: vec![
+                    "channel.view".to_string(),
+                    "message.send".to_string(),
+                    "message.react".to_string(),
+                ],
+                position: 0,
+                hoisted: false,
+                mentionable: false,
+                protected: false,
+                is_default: true,
+                member_count: 145,
+            },
+        ]
+    }
+
+    pub fn seed_invitations_for_space(&self, _space_id: &str) -> Vec<SpaceInvitation> {
+        vec![SpaceInvitation {
+            code: "COLA-DEMO".to_string(),
+            created_by: "did:plc:demo-you".to_string(),
+            active: true,
+            created_at: "2026-12-20T12:00:00Z".to_string(),
+            expires_at: None,
+            uses: 4,
+            max_uses: Some(25),
+            skip_approval: false,
+        }]
+    }
+
+    pub fn seed_bans_for_space(&self, _space_id: &str) -> Vec<BannedMember> {
+        vec![BannedMember {
+            did: "did:plc:banned-spam".to_string(),
+            handle: "spambot.example".to_string(),
+            display_name: "SpamBot".to_string(),
+            avatar_url: None,
+            reason: Some("Automated spam".to_string()),
+            banned_by: "did:plc:demo-you".to_string(),
+            banned_at: "2026-12-22T09:15:00Z".to_string(),
+        }]
+    }
+
+    pub fn seed_mod_log_for_space(&self, _space_id: &str) -> Vec<ModerationLogEntry> {
+        vec![ModerationLogEntry {
+            rkey: "mod-log-1".to_string(),
+            action: "ban".to_string(),
+            subject_did: "did:plc:banned-spam".to_string(),
+            subject_name: "SpamBot".to_string(),
+            reason: Some("Automated spam".to_string()),
+            created_by: "did:plc:demo-you".to_string(),
+            created_at: "2026-12-22T09:15:00Z".to_string(),
+        }]
+    }
+
+    pub fn seed_applications_for_space(&self, _space_id: &str) -> Vec<JoinApplication> {
+        vec![JoinApplication {
+            did: "did:plc:applicant-sam".to_string(),
+            handle: "sam.bsky.social".to_string(),
+            display_name: "Sam".to_string(),
+            avatar_url: None,
+            created_at: "2026-12-30T18:00:00Z".to_string(),
+            dismissed: false,
+        }]
     }
 }

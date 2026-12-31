@@ -169,6 +169,127 @@ pub enum HostEvent {
     SetAnimateGifs {
         enabled: bool,
     },
+    RefreshNotifications,
+    LoadMoreNotifications,
+    MarkNotificationsSeen,
+    ClearNotifications,
+    OpenNotification {
+        notification_id: String,
+    },
+    OpenSpaceAdminSheet {
+        space_id: String,
+    },
+    UpdateSpaceSettings {
+        space_id: String,
+        name: String,
+        description: String,
+        requires_approval_to_join: bool,
+        link_embeds: bool,
+    },
+    CreateChannel {
+        space_id: String,
+        name: String,
+        kind: String,
+        #[serde(default)]
+        category_rkey: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+    },
+    UpdateChannel {
+        space_id: String,
+        channel_id: String,
+        name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        category_rkey: Option<String>,
+        #[serde(default)]
+        remove_category: bool,
+    },
+    DeleteChannel {
+        space_id: String,
+        channel_id: String,
+    },
+    CreateCategory {
+        space_id: String,
+        name: String,
+    },
+    UpdateCategory {
+        space_id: String,
+        category_rkey: String,
+        name: String,
+    },
+    DeleteCategory {
+        space_id: String,
+        category_rkey: String,
+    },
+    DeleteInvitation {
+        space_id: String,
+        code: String,
+    },
+    KickMember {
+        space_id: String,
+        did: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    BanMember {
+        space_id: String,
+        did: String,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        hide_messages: Option<String>,
+    },
+    UnbanMember {
+        space_id: String,
+        did: String,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    CreateRole {
+        space_id: String,
+        name: String,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        permissions: Vec<String>,
+        #[serde(default)]
+        hoisted: bool,
+        #[serde(default)]
+        mentionable: bool,
+    },
+    UpdateRole {
+        space_id: String,
+        role_rkey: String,
+        name: String,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        permissions: Vec<String>,
+        #[serde(default)]
+        hoisted: bool,
+        #[serde(default)]
+        mentionable: bool,
+    },
+    DeleteRole {
+        space_id: String,
+        role_rkey: String,
+    },
+    SetMemberRoles {
+        space_id: String,
+        did: String,
+        #[serde(default)]
+        roles: Vec<String>,
+    },
+    ApproveApplication {
+        space_id: String,
+        did: String,
+    },
+    DismissApplication {
+        space_id: String,
+        did: String,
+    },
 }
 
 /// Actions dispatched from a native modal sheet back into Rust state.
@@ -407,6 +528,18 @@ pub enum SheetPayload {
         is_bot: bool,
         #[serde(default)]
         is_loading: bool,
+        #[serde(default)]
+        space_id: Option<String>,
+        #[serde(default)]
+        can_kick: bool,
+        #[serde(default)]
+        can_ban: bool,
+        #[serde(default)]
+        can_manage_roles: bool,
+        #[serde(default)]
+        member_roles: Vec<String>,
+        #[serde(default)]
+        space_roles: Vec<SpaceRoleModel>,
     },
     SpaceInfo {
         space_id: String,
@@ -434,7 +567,165 @@ pub enum SheetPayload {
         can_leave: bool,
         #[serde(default)]
         is_muted: bool,
+        #[serde(default)]
+        can_manage_space: bool,
     },
+    SpaceAdmin {
+        space_id: String,
+        name: String,
+        description: String,
+        #[serde(default)]
+        requires_approval_to_join: bool,
+        #[serde(default = "default_true")]
+        link_embeds: bool,
+        permissions: SpaceAdminPermissionsModel,
+        #[serde(default)]
+        categories: Vec<SpaceCategoryModel>,
+        #[serde(default)]
+        channels: Vec<ChannelSummaryModel>,
+        #[serde(default)]
+        invitations: Vec<SpaceInvitationModel>,
+        #[serde(default)]
+        roles: Vec<SpaceRoleModel>,
+        #[serde(default)]
+        bans: Vec<BannedMemberModel>,
+        #[serde(default)]
+        mod_log: Vec<ModerationLogEntryModel>,
+        #[serde(default)]
+        applications: Vec<JoinApplicationModel>,
+        #[serde(default)]
+        is_loading: bool,
+        #[serde(default)]
+        is_busy: bool,
+        #[serde(default)]
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceCategoryModel {
+    pub rkey: String,
+    pub name: String,
+    #[serde(default)]
+    pub position: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceInvitationModel {
+    pub code: String,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub uses: u32,
+    #[serde(default)]
+    pub max_uses: Option<u32>,
+    #[serde(default)]
+    pub skip_approval: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceRoleModel {
+    pub rkey: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub position: i32,
+    #[serde(default)]
+    pub hoisted: bool,
+    #[serde(default)]
+    pub mentionable: bool,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub member_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BannedMemberModel {
+    pub did: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub banned_by: String,
+    #[serde(default)]
+    pub banned_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModerationLogEntryModel {
+    pub rkey: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub subject_did: String,
+    #[serde(default)]
+    pub subject_name: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub created_by: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinApplicationModel {
+    pub did: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceAdminPermissionsModel {
+    #[serde(default)]
+    pub can_manage_space: bool,
+    #[serde(default)]
+    pub can_create_channel: bool,
+    #[serde(default)]
+    pub can_update_channel: bool,
+    #[serde(default)]
+    pub can_delete_channel: bool,
+    #[serde(default)]
+    pub can_manage_categories: bool,
+    #[serde(default)]
+    pub can_manage_invites: bool,
+    #[serde(default)]
+    pub can_kick: bool,
+    #[serde(default)]
+    pub can_ban: bool,
+    #[serde(default)]
+    pub can_unban: bool,
+    #[serde(default)]
+    pub can_view_mod_log: bool,
+    #[serde(default)]
+    pub can_manage_roles: bool,
+    #[serde(default)]
+    pub can_manage_applications: bool,
 }
 
 fn default_online_state() -> String {
@@ -946,6 +1237,8 @@ pub struct RichTextSpanModel {
     #[serde(default)]
     pub custom_emoji_url: Option<String>,
     #[serde(default)]
+    pub custom_emoji_local_path: Option<String>,
+    #[serde(default)]
     pub custom_emoji_name: Option<String>,
 }
 
@@ -1001,6 +1294,38 @@ pub struct FeedItemModel {
     pub delivery_error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationItemModel {
+    pub id: String,
+    pub kind: String,
+    pub author_did: String,
+    pub author_name: String,
+    pub author_handle: String,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
+    #[serde(default)]
+    pub author_avatar_local_path: Option<String>,
+    pub space_id: String,
+    pub space_name: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub thread_name: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default)]
+    pub rich_spans: Vec<RichTextSpanModel>,
+    #[serde(default)]
+    pub mention_role: Option<String>,
+    pub timestamp: String,
+    pub indexed_at: String,
+    pub is_unread: bool,
+}
+
 /// Immutable snapshot published by `cola-state` so native chrome and GPUI stay in sync.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewSnapshot {
@@ -1053,6 +1378,14 @@ pub struct ViewSnapshot {
     pub frequent_reactions: Vec<String>,
     #[serde(default = "default_true")]
     pub animate_gifs: bool,
+    #[serde(default)]
+    pub notifications: Vec<NotificationItemModel>,
+    #[serde(default)]
+    pub unread_notifications: u32,
+    #[serde(default)]
+    pub has_more_notifications: bool,
+    #[serde(default)]
+    pub is_loading_notifications: bool,
     pub feed_banner: Option<String>,
     pub connection_status: ConnectionStatus,
     pub composer: ComposerSnapshot,
@@ -1426,6 +1759,10 @@ mod tests {
                 typing_users: vec!["Alice".into()],
                 frequent_reactions: vec!["👍".into()],
                 animate_gifs: true,
+                notifications: Vec::new(),
+                unread_notifications: 0,
+                has_more_notifications: false,
+                is_loading_notifications: false,
                 feed_banner: None,
                 connection_status: ConnectionStatus::Connected,
                 composer: ComposerSnapshot {
@@ -1503,6 +1840,7 @@ mod tests {
                             mention_did: None,
                             custom_emoji_uri: None,
                             custom_emoji_url: None,
+                            custom_emoji_local_path: None,
                             custom_emoji_name: None,
                         },
                         RichTextSpanModel {
@@ -1526,6 +1864,7 @@ mod tests {
                             mention_did: None,
                             custom_emoji_uri: Some("at://did:plc:alice/blue.moji.collection.item/neocat".into()),
                             custom_emoji_url: Some("https://api.colibri.social/blob".into()),
+                            custom_emoji_local_path: None,
                             custom_emoji_name: Some("neocat".into()),
                         },
                     ],

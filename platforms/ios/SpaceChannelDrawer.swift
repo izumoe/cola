@@ -51,13 +51,13 @@ struct ColaAvatarView: View {
     }
 }
 
-private let colaAnimatedImageCache: NSCache<NSString, UIImage> = {
+let colaAnimatedImageCache: NSCache<NSString, UIImage> = {
     let cache = NSCache<NSString, UIImage>()
     cache.countLimit = 192
     return cache
 }()
 
-private func decodeColaImage(data: Data) -> UIImage? {
+func decodeColaImage(data: Data) -> UIImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
         return UIImage(data: data)
     }
