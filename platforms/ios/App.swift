@@ -1,14 +1,22 @@
 import SwiftUI
 
 @main
-struct ColibriMobileApp: App {
-    @StateObject private var bridge = ColibriBridge()
+struct ColaApp: App {
+    @StateObject private var bridge = ColaBridge()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             NavigationShell(bridge: bridge)
-                .font(.colibri(.body))
+                .font(.cola(.body))
+                .tint(ColaTheme.accent)
+                #if DEBUG
+                .onAppear {
+                    if ProcessInfo.processInfo.arguments.contains("--demo") {
+                        bridge.dispatch(.enterDemoMode)
+                    }
+                }
+                #endif
                 .onOpenURL { url in
                     if url.scheme == "social.colibri" {
                         bridge.dispatch(.authCallbackReceived(url: url.absoluteString))

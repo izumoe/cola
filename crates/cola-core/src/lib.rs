@@ -1,0 +1,1519 @@
+//! Pure-Rust Colibri core library: ATProto identity, OAuth/DPoP, XRPC client, live sync,
+//! domain models, streaming parser, and atomic local persistence.
+
+pub mod atproto_client;
+pub mod auth;
+pub mod dpop;
+pub mod identity;
+pub mod live_sync;
+pub mod media;
+pub mod mock;
+pub mod models;
+pub mod oauth;
+pub mod richtext;
+pub mod storage;
+pub mod stream;
+
+pub use atproto_client::{
+    login_with_app_password, ActorProfileSummary, ColibriClient, InvitationDetails,
+    JoinCommunityOutcome, MessagePage,
+};
+pub use auth::{
+    AppViewConfig, AuthCredentials, AuthSession, PersistedSession, SessionState,
+    DEFAULT_APPVIEW_URL, NATIVE_CALLBACK_SCHEME, NATIVE_CLIENT_ORIGIN, NATIVE_REDIRECT_URI,
+};
+pub use dpop::{strip_query_and_fragment, DpopKeyPair, PkceChallenge, PublicJwk};
+pub use identity::{
+    appview_did_from_url, build_http_client, color_from_did, format_separator_between_local,
+    generate_tid, install_tls_provider, message_separator_label, normalize_handle,
+    parse_iso_unix_secs, resolve_did_document, resolve_handle_to_did, resolve_identity,
+    short_time_label, unix_secs_to_local, utc_now_iso, AtprotoError, DidDocument, LocalDateTime,
+    ResolvedIdentity,
+};
+pub use live_sync::{parse_sync_frame, LiveSyncHandle, LiveSyncUpdate};
+pub use media::{
+    detect_media_format, read_image_dimensions, CachedMedia, MediaCache, MediaFormat,
+};
+pub use mock::MockColaClient;
+pub use models::{
+    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, Channel, ChannelKind,
+    CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile, Message,
+    MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space, StatusUpdateInput,
+    TextFacet,
+};
+pub use oauth::{
+    begin_oauth, complete_oauth, native_client_id_for_appview, refresh_oauth_session,
+    PendingOAuthFlow,
+};
+pub use richtext::{
+    detect_url_facets, facets_to_colibri_json, merge_with_detected_links,
+    parse_colibri_internal_link, parse_colibri_pack_link, parse_composer_text, parse_hex_color,
+    ColibriInternalLink,
+};
+pub use storage::{FileStore, InMemoryStore, LocalStore, StorageError, WorkspaceCache};
+pub use stream::{ParseOutput, StreamEvent, StreamEventParser, StreamParseError};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use p256::ecdsa::signature::Verifier;
+    use p256::ecdsa::Signature;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    #[test]
+    fn dpop_keypair_signs_valid_es256_proof_with_stripped_htu_and_ath() {
+        let key = DpopKeyPair::generate();
+        let encoded = key.to_base64url();
+        let restored = DpopKeyPair::from_base64url(&encoded).unwrap();
+        assert_eq!(key.public_jwk(), restored.public_jwk());
+
+        let token = "access-token-sample";
+        let proof = restored
+            .sign_proof(
+                "GET",
+                "https://bsky.social/xrpc/social.colibri.beta.actor.listCommunities?foo=bar#frag",
+                Some("nonce-123"),
+                Some(token),
+            )
+            .unwrap();
+
+        let parts: Vec<&str> = proof.split('.').collect();
+        assert_eq!(parts.len(), 3);
+
+        let header: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+        assert_eq!(header["typ"], "dpop+jwt");
+        assert_eq!(header["alg"], "ES256");
+        assert_eq!(header["jwk"]["crv"], "P-256");
+
+        let claims: serde_json::Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        assert_eq!(
+            claims["htu"],
+            "https://bsky.social/xrpc/social.colibri.beta.actor.listCommunities"
+        );
+        assert_eq!(claims["htm"], "GET");
+        assert_eq!(claims["nonce"], "nonce-123");
+        assert_eq!(claims["ath"], dpop::sha256_b64url(token));
+
+        let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        let sig = Signature::from_slice(&sig_bytes).unwrap();
+        let signing_input = format!("{}.{}", parts[0], parts[1]);
+        restored
+            .verifying_key()
+            .verify(signing_input.as_bytes(), &sig)
+            .expect("ES256 DPoP signature must verify");
+    }
+
+    #[test]
+    fn pkce_tid_and_appview_did_helpers_are_valid() {
+        let pkce = PkceChallenge::generate();
+        assert_eq!(pkce.method, "S256");
+        assert_eq!(pkce.challenge, dpop::sha256_b64url(&pkce.verifier));
+
+        let tid1 = generate_tid();
+        let tid2 = generate_tid();
+        assert_eq!(tid1.len(), 13);
+        assert!(tid1
+            .bytes()
+            .all(|b| b"234567abcdefghijklmnopqrstuvwxyz".contains(&b)));
+        assert!(tid2 > tid1);
+
+        assert_eq!(
+            appview_did_from_url("https://api.colibri.social").unwrap(),
+            "did:web:api.colibri.social"
+        );
+        assert_eq!(
+            native_client_id_for_appview("https://api.colibri.social").unwrap(),
+            "https://colibri.social/oauth-client-metadata-native.json"
+        );
+        assert_eq!(
+            native_client_id_for_appview("https://chat.example.org").unwrap(),
+            "https://colibri.social/c/chat.example.org/oauth-client-metadata-native.json"
+        );
+    }
+
+    fn spawn_mock_http(
+        handler: impl Fn(&str, &str, &str, &str) -> (u16, Vec<(&'static str, String)>, String)
+            + Send
+            + Sync
+            + 'static,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = Vec::new();
+                let mut temp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_length = 0usize;
+
+                loop {
+                    let n = stream.read(&mut temp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&temp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let hdr_str = String::from_utf8_lossy(&buf[..end]);
+                            for line in hdr_str.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_length = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if buf.len() >= end + content_length {
+                            break;
+                        }
+                    }
+                }
+
+                let Some(end) = header_end else {
+                    continue;
+                };
+                let hdr_str = String::from_utf8_lossy(&buf[..end]).to_string();
+                let body = String::from_utf8_lossy(&buf[end..]).to_string();
+                let first_line = hdr_str.lines().next().unwrap_or("");
+                let mut parts = first_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+
+                if path == "/__stop" {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    break;
+                }
+
+                let (status, headers, resp_body) = handler(method, path, &hdr_str, &body);
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    401 => "Unauthorized",
+                    _ => "Status",
+                };
+                let mut resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    resp_body.len()
+                );
+                for (k, v) in headers {
+                    resp.push_str(&format!("{k}: {v}\r\n"));
+                }
+                resp.push_str("\r\n");
+                resp.push_str(&resp_body);
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[test]
+    fn oauth_par_and_token_exchange_retry_on_use_dpop_nonce() {
+        let par_hits = Arc::new(Mutex::new(0u32));
+        let tok_hits = Arc::new(Mutex::new(0u32));
+        let par_hits_c = Arc::clone(&par_hits);
+        let tok_hits_c = Arc::clone(&tok_hits);
+        let base_slot = Arc::new(Mutex::new(String::new()));
+        let base_slot_c = Arc::clone(&base_slot);
+
+        let (base_url, join) = spawn_mock_http(move |method, path, hdrs, _body| {
+            let base = base_slot_c.lock().unwrap().clone();
+            match (method, path) {
+                ("GET", "/.well-known/oauth-protected-resource") => (
+                    200,
+                    vec![],
+                    format!(r#"{{"authorization_servers":["{base}"]}}"#),
+                ),
+                ("GET", "/.well-known/oauth-authorization-server") => (
+                    200,
+                    vec![],
+                    format!(
+                        r#"{{"issuer":"{base}","authorization_endpoint":"{base}/oauth/authorize","token_endpoint":"{base}/oauth/token","pushed_authorization_request_endpoint":"{base}/oauth/par"}}"#
+                    ),
+                ),
+                ("POST", "/oauth/par") => {
+                    assert!(hdrs.to_ascii_lowercase().contains("dpop:"));
+                    let mut n = par_hits_c.lock().unwrap();
+                    *n += 1;
+                    if *n == 1 {
+                        (
+                            400,
+                            vec![("DPoP-Nonce", "par-nonce-1".into())],
+                            r#"{"error":"use_dpop_nonce"}"#.into(),
+                        )
+                    } else {
+                        (
+                            200,
+                            vec![("DPoP-Nonce", "par-nonce-2".into())],
+                            r#"{"request_uri":"urn:ietf:params:oauth:request_uri:abc"}"#.into(),
+                        )
+                    }
+                }
+                ("POST", "/oauth/token") => {
+                    assert!(hdrs.to_ascii_lowercase().contains("dpop:"));
+                    let mut n = tok_hits_c.lock().unwrap();
+                    *n += 1;
+                    if *n == 1 {
+                        (
+                            400,
+                            vec![("DPoP-Nonce", "tok-nonce-1".into())],
+                            r#"{"error":"use_dpop_nonce"}"#.into(),
+                        )
+                    } else {
+                        (
+                            200,
+                            vec![("DPoP-Nonce", "tok-nonce-2".into())],
+                            r#"{"access_token":"at-123","refresh_token":"rt-456","sub":"did:plc:alice123","scope":"atproto"}"#.into(),
+                        )
+                    }
+                }
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+        *base_slot.lock().unwrap() = base_url.clone();
+
+        let http = build_http_client().unwrap();
+        let (auth_url, pending) = oauth::begin_oauth_with_metadata(
+            &http,
+            &base_url,
+            "https://colibri.social/oauth-client-metadata-native.json",
+            NATIVE_REDIRECT_URI,
+            "atproto",
+            DEFAULT_APPVIEW_URL,
+        )
+        .unwrap();
+        assert!(auth_url.contains("request_uri=urn"));
+        assert_eq!(*par_hits.lock().unwrap(), 2);
+
+        let callback = format!(
+            "{NATIVE_REDIRECT_URI}?code=code-xyz&state={}&iss={}",
+            pending.state,
+            identity::urlencoded_component(&base_url)
+        );
+        let session = complete_oauth(&http, &pending, &callback).unwrap();
+        assert_eq!(*tok_hits.lock().unwrap(), 2);
+        assert_eq!(session.did, "did:plc:alice123");
+        assert!(session.is_oauth());
+
+        let _ = http.get(format!("{base_url}/__stop")).send();
+        let _ = join.join();
+    }
+
+    #[test]
+    fn app_password_client_proxies_colibri_xrpc_and_writes_message() {
+        let saw_proxy = Arc::new(Mutex::new(false));
+        let saw_proxy_c = Arc::clone(&saw_proxy);
+        let saw_write_body = Arc::new(Mutex::new(String::new()));
+        let saw_write_body_c = Arc::clone(&saw_write_body);
+
+        let (base_url, join) = spawn_mock_http(move |method, path, hdrs, body| {
+            let lower_hdrs = hdrs.to_ascii_lowercase();
+            if path.starts_with("/xrpc/social.colibri.beta.") {
+                assert!(lower_hdrs.contains("atproto-proxy: did:web:api.colibri.social#colibri_appview"));
+                *saw_proxy_c.lock().unwrap() = true;
+            }
+            match (method, path.split('?').next().unwrap_or(path)) {
+                ("POST", "/xrpc/com.atproto.server.createSession") => (
+                    200,
+                    vec![],
+                    r#"{"did":"did:plc:tester","handle":"tester.bsky.social","accessJwt":"jwt-a","refreshJwt":"jwt-r"}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.actor.listCommunities") => (
+                    200,
+                    vec![],
+                    r#"{"communities":[{"did":"did:plc:comm1","handle":"c1.colibri.social","name":"Test Space","managingApp":"did:web:api.colibri.social","memberCount":12}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listChannels") => (
+                    200,
+                    vec![],
+                    r#"{"channels":[{"space":"did:plc:comm1#chan1","type":"social.colibri.beta.channel.text","name":"general","description":"Hi","viewer":{"canRead":true,"canPost":true}}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.channel.listMessages") => (
+                    200,
+                    vec![],
+                    r#"{"messages":[{"uri":"at://did:plc:bob/social.colibri.beta.message/3k2","rkey":"3k2","channel":"did:plc:comm1#chan1","author":{"did":"did:plc:bob","handle":"bob.bsky.social","displayName":"Bob","isBot":false,"syncBluesky":true},"text":"Newest","createdAt":"2026-12-30T17:10:00Z","attachments":[],"reactions":[],"labels":[]},{"uri":"at://did:plc:alice/social.colibri.beta.message/3k1","rkey":"3k1","channel":"did:plc:comm1#chan1","author":{"did":"did:plc:alice","handle":"alice.bsky.social","displayName":"Alice","isBot":false,"syncBluesky":true},"text":"Oldest","createdAt":"2026-12-30T17:09:00Z","attachments":[],"reactions":[],"labels":[]}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.polyfill.getStatus") => (
+                    200,
+                    vec![],
+                    r#"{"mode":"polyfill","pdsSupportsSpaces":false}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.polyfill.applyWrites") => {
+                    *saw_write_body_c.lock().unwrap() = body.to_string();
+                    (
+                        200,
+                        vec![],
+                        r#"{"rev":"3k9","results":[{"uri":"at://did:plc:tester/social.colibri.beta.message/3k9","cid":"bafy"}]}"#.into(),
+                    )
+                }
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = login_with_app_password(
+            &http,
+            "tester.bsky.social",
+            "abcd-efgh-ijkl-mnop",
+            Some(&base_url),
+            DEFAULT_APPVIEW_URL,
+        )
+        .unwrap();
+        let client = ColibriClient::with_http(http.clone(), session);
+
+        let spaces = client.list_communities().unwrap();
+        assert_eq!(spaces.len(), 1);
+        assert_eq!(spaces[0].name, "Test Space");
+
+        let channels = client
+            .list_channels(&spaces[0].id, &spaces[0].managing_app)
+            .unwrap();
+        assert_eq!(channels[0].name, "general");
+
+        let msgs = client
+            .list_messages(&channels[0].id, &spaces[0].managing_app, 50)
+            .unwrap();
+        assert_eq!(msgs.len(), 2);
+        // Reversed into chronological order
+        assert_eq!(msgs[0].text, "Oldest");
+        assert_eq!(msgs[1].text, "Newest");
+
+        let rkey = client
+            .send_message(
+                &channels[0].id,
+                &spaces[0].managing_app,
+                "hello live",
+                &[],
+                None,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(rkey.len(), 13);
+        assert!(*saw_proxy.lock().unwrap());
+        assert!(saw_write_body.lock().unwrap().contains("hello live"));
+
+        let _ = http.get(format!("{base_url}/__stop")).send();
+        let _ = join.join();
+    }
+
+    #[test]
+    fn list_channels_orders_categories_and_channels_via_list_categories() {
+        let (base_url, join) = spawn_mock_http(|method, path, _hdrs, _body| {
+            match (method, path.split('?').next().unwrap_or(path)) {
+                ("POST", "/xrpc/com.atproto.server.createSession") => (
+                    200,
+                    vec![],
+                    r#"{"did":"did:plc:tester","handle":"tester.bsky.social","accessJwt":"jwt-a","refreshJwt":"jwt-r"}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listCategories") => (
+                    200,
+                    vec![],
+                    r#"{"categories":[
+                        {"rkey":"cat-voice","name":"Voice","order":2,"channels":[
+                            {"space":"did:plc:c#v1","type":"social.colibri.beta.channel.voice","name":"lounge","description":""}
+                        ]},
+                        {"rkey":"cat-main","name":"General","order":0,"channelOrder":["c2","c1"],"channels":[
+                            {"space":"did:plc:c#c1","type":"social.colibri.beta.channel.text","name":"second","description":""},
+                            {"space":"did:plc:c#c2","type":"social.colibri.beta.channel.text","name":"first","description":""},
+                            {"space":"did:plc:c#hidden","type":"social.colibri.beta.channel.text","name":"secret","description":"","viewer":{"canRead":false,"canPost":false}}
+                        ]}
+                    ],"channels":[
+                        {"space":"did:plc:c#top","type":"social.colibri.beta.channel.text","name":"welcome","description":""}
+                    ]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.community.listChannels") => (
+                    200,
+                    vec![],
+                    r#"{"channels":[
+                        {"space":"did:plc:c#c1","type":"social.colibri.beta.channel.text","name":"second","description":""},
+                        {"space":"did:plc:c#loose","type":"social.colibri.beta.channel.text","name":"announcements","description":"","position":5},
+                        {"space":"did:plc:c#hidden","type":"social.colibri.beta.channel.text","name":"secret","description":"","viewer":{"canRead":false,"canPost":false}}
+                    ]}"#.into(),
+                ),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = login_with_app_password(
+            &http,
+            "tester.bsky.social",
+            "abcd-efgh-ijkl-mnop",
+            Some(&base_url),
+            DEFAULT_APPVIEW_URL,
+        )
+        .unwrap();
+        let client = ColibriClient::with_http(http.clone(), session);
+        let chs = client
+            .list_channels("did:plc:c", "did:web:api.colibri.social")
+            .unwrap();
+        let names: Vec<&str> = chs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["welcome", "announcements", "first", "second", "lounge"]);
+        assert_eq!(chs[0].category_name, None);
+        assert_eq!(chs[0].category_order, -1);
+        assert_eq!(chs[1].category_name, None);
+        assert_eq!(chs[1].category_order, -1);
+        assert_eq!(chs[2].category_name.as_deref(), Some("General"));
+        assert_eq!(chs[2].category_order, 0);
+        assert_eq!(chs[2].position, 0);
+        assert_eq!(chs[3].position, 1);
+        assert_eq!(chs[4].category_name.as_deref(), Some("Voice"));
+        assert_eq!(chs[4].category_order, 2);
+
+        let _ = http.get(format!("{base_url}/__stop")).send();
+        let _ = join.join();
+    }
+
+    #[test]
+    fn stream_parser_handles_split_sse_and_ndjson_and_malformed_lines() {
+        let client = MockColaClient::new();
+        let (_, channel) = client.seed_space_and_channel();
+        let messages = client.seed_messages(&channel.id);
+        let event = StreamEvent::MessageCreated {
+            message: messages[0].clone(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+
+        let mut parser = StreamEventParser::new();
+
+        let sse_frame = format!(": keepalive\r\nevent: msg\r\ndata: {json}\r\n\r\n");
+        let part1 = &sse_frame.as_bytes()[..25];
+        let part2 = &sse_frame.as_bytes()[25..65];
+        let part3 = &sse_frame.as_bytes()[65..];
+
+        assert!(parser.push_chunk(part1).events.is_empty());
+        assert!(parser.push_chunk(part2).events.is_empty());
+        let out3 = parser.push_chunk(part3);
+        assert_eq!(out3.events, vec![event.clone()]);
+        assert!(out3.skipped_errors.is_empty());
+
+        let mixed = format!("{{not-json\n{json}\n");
+        let out4 = parser.push_chunk(mixed.as_bytes());
+        assert_eq!(out4.events.len(), 1);
+        assert_eq!(out4.skipped_errors.len(), 1);
+
+        assert!(parser.push_chunk(json.as_bytes()).events.is_empty());
+        assert_eq!(parser.flush().events, vec![event]);
+    }
+
+    #[test]
+    fn file_store_round_trips_workspace_cache_and_clears_on_sign_out() {
+        let dir = std::env::temp_dir().join(format!("cola-ws-cache-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("store.json");
+        let store = FileStore::new(&path);
+        let mock = MockColaClient::new();
+        let (space, channel) = mock.seed_space_and_channel();
+        let msgs = mock.seed_messages(&channel.id);
+
+        store.save_messages(&channel.id, &msgs).unwrap();
+        let mut ch_map = std::collections::BTreeMap::new();
+        ch_map.insert(space.id.clone(), vec![channel.clone()]);
+        let cache = WorkspaceCache {
+            spaces: vec![space.clone()],
+            channels_by_space: ch_map,
+            last_active_space_id: Some(space.id.clone()),
+            last_active_channel_id: Some(channel.id.clone()),
+        };
+        store.save_workspace_cache(&cache).unwrap();
+
+        let reloaded = store.load_workspace_cache().unwrap();
+        assert_eq!(reloaded, cache);
+        assert_eq!(store.load_messages(&channel.id).unwrap().len(), msgs.len());
+
+        store.clear_workspace_cache().unwrap();
+        assert!(store.load_workspace_cache().unwrap().spaces.is_empty());
+        assert!(store.load_messages(&channel.id).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_store_round_trips_messages_drafts_and_session() {
+        let unique = uuid::Uuid::new_v4();
+        let dir = std::env::temp_dir().join(format!("cola-core-test-{unique}"));
+        let path = dir.join("store.json");
+        let store = FileStore::new(&path);
+
+        let client = MockColaClient::new();
+        let (_, channel) = client.seed_space_and_channel();
+        let messages = client.seed_messages(&channel.id);
+
+        store.save_messages(&channel.id, &messages[..3]).unwrap();
+        store.save_draft(&channel.id, "hello world").unwrap();
+
+        let session = PersistedSession {
+            did: "did:plc:alice".into(),
+            handle: "alice.bsky.social".into(),
+            display_name: "Alice".into(),
+            avatar_url: Some("https://cdn.bsky.app/img/avatar.webp".into()),
+            description: "Hello ATProto".into(),
+            pronouns: "she/her".into(),
+            accent_color: Some("#5865f2".into()),
+            banner_color: Some("#2b2d31".into()),
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: "Building".into(),
+            status_emoji: "🚀".into(),
+            pds_url: "https://bsky.social".into(),
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "a".into(),
+                refresh_jwt: "r".into(),
+            },
+        };
+        store.save_session(&session).unwrap();
+        assert_eq!(store.load_session().unwrap(), Some(session));
+
+        store.clear_session().unwrap();
+        assert_eq!(store.load_session().unwrap(), None);
+
+        assert_eq!(store.load_messages(&channel.id).unwrap().len(), 3);
+        assert_eq!(
+            store.load_draft(&channel.id).unwrap().as_deref(),
+            Some("hello world")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "hits live ATProto/Colibri public endpoints"]
+    fn live_smoke_check_resolves_bsky_app_and_colibri_metadata() {
+        let http = build_http_client().unwrap();
+        let resolved = resolve_identity(&http, "bsky.app").unwrap();
+        assert!(resolved.did.starts_with("did:plc:"));
+        assert!(resolved.pds_url.starts_with("https://"));
+
+        let resp = http
+            .get("https://api.colibri.social/xrpc/social.colibri.beta.server.describeServer")
+            .send()
+            .unwrap();
+        assert!(resp.status().is_success());
+    }
+
+    #[test]
+    fn url_detector_handles_punctuation_balanced_parens_and_existing_links() {
+        let text = "Check https://colibri.social/docs, and https://en.wikipedia.org/wiki/Rust_(programming_language).";
+        let detected = detect_url_facets(text);
+        assert_eq!(detected.len(), 2);
+        assert_eq!(
+            &text[detected[0].byte_start..detected[0].byte_end],
+            "https://colibri.social/docs"
+        );
+        assert_eq!(
+            &text[detected[1].byte_start..detected[1].byte_end],
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+
+        let masked = "Docs at https://example.org/a and plain https://example.org/b";
+        let server_link = TextFacet {
+            byte_start: 8,
+            byte_end: 29,
+            features: vec![FacetFeature::Link {
+                uri: "https://example.org/a".into(),
+            }],
+        };
+        let merged = merge_with_detected_links(masked, vec![server_link]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            &masked[merged[1].byte_start..merged[1].byte_end],
+            "https://example.org/b"
+        );
+        assert_eq!(parse_hex_color("#8e51ff"), Some(0x8E51FF));
+
+        let at_text = "Old at://did:plc:alice/social.colibri.channel.text/ch1, and at:space/did:plc:sp/social.colibri.beta.channel/ch2.";
+        let at_detected = detect_url_facets(at_text);
+        assert_eq!(at_detected.len(), 2);
+        assert_eq!(
+            &at_text[at_detected[0].byte_start..at_detected[0].byte_end],
+            "at://did:plc:alice/social.colibri.channel.text/ch1"
+        );
+        assert_eq!(
+            &at_text[at_detected[1].byte_start..at_detected[1].byte_end],
+            "at:space/did:plc:sp/social.colibri.beta.channel/ch2"
+        );
+    }
+
+    #[test]
+    fn raw_colibri_message_parses_overlapping_facets_and_embeds() {
+        let raw_json = r##"{
+            "uri": "at://did:plc:lou/social.colibri.beta.message/3k1",
+            "rkey": "3k1",
+            "channel": "did:plc:comm#chan",
+            "author": {"did": "did:plc:lou", "handle": "lou.gg", "displayName": "Lou"},
+            "text": "Welcome Docs @Lou #Bugs `dbg` ~~old~~ now https://example.org",
+            "createdAt": "2026-12-30T18:00:00Z",
+            "facets": [
+                {"index": {"byteStart": 0, "byteEnd": 7}, "features": [{"$type": "social.colibri.beta.richtext.facet#heading", "level": 2}]},
+                {"index": {"byteStart": 8, "byteEnd": 12}, "features": [{"$type": "social.colibri.beta.richtext.facet#list", "ordered": false}]},
+                {"index": {"byteStart": 8, "byteEnd": 12}, "features": [{"$type": "social.colibri.beta.richtext.facet#link", "uri": "https://colibri.social/docs"}]},
+                {"index": {"byteStart": 13, "byteEnd": 17}, "features": [{"$type": "social.colibri.beta.richtext.facet#mention", "did": "did:plc:lou"}]},
+                {"index": {"byteStart": 18, "byteEnd": 23}, "features": [{"$type": "social.colibri.beta.richtext.facet#channel", "channel": "3n3k"}]},
+                {"index": {"byteStart": 24, "byteEnd": 29}, "features": [{"$type": "social.colibri.beta.richtext.facet#code"}]},
+                {"index": {"byteStart": 30, "byteEnd": 37}, "features": [{"$type": "social.colibri.beta.richtext.facet#strikethrough"}]},
+                {"index": {"byteStart": 38, "byteEnd": 41}, "features": [{"$type": "social.colibri.beta.richtext.facet#time", "datetime": "2026-12-30T18:00:00Z"}]}
+            ],
+            "embeds": [
+                {"uri": "https://colibri.social/a", "title": "Colibri", "siteName": "colibri.social", "themeColor": "#080808"},
+                {"uri": "https://colibri.social/invite/1", "title": "You've been invited", "description": "Open Colibri to accept.", "themeColor": "#8e51ff"}
+            ]
+        }"##;
+        let parsed: atproto_client::RawMessageView = serde_json::from_str(raw_json).unwrap();
+        let msg = atproto_client::map_raw_message(parsed, "did:plc:me", DEFAULT_APPVIEW_URL);
+        assert!(msg
+            .facets
+            .iter()
+            .any(|f| matches!(f.features.as_slice(), [FacetFeature::Link { uri }] if uri == "https://colibri.social/docs")));
+        assert!(msg
+            .facets
+            .iter()
+            .any(|f| matches!(f.features.as_slice(), [FacetFeature::Link { uri }] if uri == "https://example.org")));
+        let att = msg.attachment.expect("richest embed should map to attachment");
+        assert_eq!(att.title, "You've been invited");
+        assert_eq!(att.accent_color, 0x8E51FF);
+        assert_eq!(att.url.as_deref(), Some("https://colibri.social/invite/1"));
+    }
+
+    #[test]
+    fn media_format_sniffing_and_disk_cache_work() {
+        let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let jpeg = b"\xFF\xD8\xFF\xE0\x00\x10JFIF";
+        let gif = b"GIF89a\x01\x00\x01\x00";
+        assert_eq!(detect_media_format(webp, None), Some(MediaFormat::Webp));
+        assert_eq!(detect_media_format(png, None), Some(MediaFormat::Png));
+        assert_eq!(detect_media_format(jpeg, None), Some(MediaFormat::Jpeg));
+        assert_eq!(detect_media_format(gif, None), Some(MediaFormat::Gif));
+        assert_eq!(
+            detect_media_format(b"opaque", Some("image/webp; charset=binary")),
+            Some(MediaFormat::Webp)
+        );
+        assert_eq!(detect_media_format(b"text", Some("text/plain")), None);
+
+        let webp_payload = webp.to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Some(Ok(mut stream)) = listener.incoming().next() {
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    webp_payload.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&webp_payload);
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("colibri-media-test-{}", uuid::Uuid::new_v4()));
+        let url = format!("http://127.0.0.1:{}/avatar.webp", addr.port());
+        let cache = Arc::new(MediaCache::new());
+        cache.set_cache_dir(dir.clone());
+        cache.prefetch_urls_blocking(&[url.clone()], std::time::Duration::from_secs(5));
+        let _ = server.join();
+
+        let hit = cache.get(&url).expect("media should be cached");
+        assert_eq!(hit.format, MediaFormat::Webp);
+        assert!(hit.local_path.as_ref().is_some_and(|p| p.is_file()));
+
+        // Fresh MediaCache instance loads the same entry straight from disk.
+        let cold = MediaCache::new();
+        cold.set_cache_dir(dir.clone());
+        assert!(cold.local_path_for(&url).is_some());
+        assert_eq!(cold.get(&url).unwrap().format, MediaFormat::Webp);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raw_message_parses_author_and_parent_avatar_urls() {
+        let raw_json = r##"{
+            "uri": "at://did:plc:evelyn/social.colibri.beta.message/3k2",
+            "rkey": "3k2",
+            "channel": "did:plc:comm#chan",
+            "author": {
+                "did": "did:plc:evelyn",
+                "handle": "kandake.africa",
+                "displayName": "Evelyn",
+                "avatar": "https://api.colibri.social/xrpc/social.colibri.beta.blob.get?variant=avatar"
+            },
+            "parent": {
+                "rkey": "3k1",
+                "uri": "at://did:plc:lou/social.colibri.beta.message/3k1",
+                "text": "Hello",
+                "author": {
+                    "displayName": "Lou",
+                    "avatar": "https://api.colibri.social/xrpc/social.colibri.beta.blob.get?did=lou"
+                }
+            },
+            "text": "Hi Lou",
+            "createdAt": "2026-12-30T18:00:00Z"
+        }"##;
+        let parsed: atproto_client::RawMessageView = serde_json::from_str(raw_json).unwrap();
+        let msg = atproto_client::map_raw_message(parsed, "did:plc:me", DEFAULT_APPVIEW_URL);
+        assert_eq!(
+            msg.author.avatar_url.as_deref(),
+            Some("https://api.colibri.social/xrpc/social.colibri.beta.blob.get?variant=avatar")
+        );
+        assert_eq!(
+            msg.reply_to.as_ref().and_then(|r| r.author_avatar_url.as_deref()),
+            Some("https://api.colibri.social/xrpc/social.colibri.beta.blob.get?did=lou")
+        );
+    }
+
+    #[test]
+    fn parse_composer_text_handles_markdown_mentions_channels_and_outbound_json() {
+        let members = [("akira.colibri.social", "did:plc:akira001")];
+        let channels = [(
+            "general",
+            "at:space/did:plc:comm/social.colibri.beta.channel.text/3n5rgen",
+        )];
+        let emojis = [(
+            "neocat_cute",
+            "at://did:plc:h/blue.moji.collection.item/neocat_cute",
+            Some("bafycid1"),
+        )];
+        let raw = "Hey @akira.colibri.social check **bold** *ital* ~~del~~ __und__ ||hid|| `*not*` `:neocat_cute:` :neocat_cute: in #general https://colibri.social *unclosed";
+        let (clean, facets) = parse_composer_text(raw, &members, &channels, &emojis);
+        assert_eq!(
+            clean,
+            "Hey @akira.colibri.social check bold ital del und hid *not* :neocat_cute: :neocat_cute: in #general https://colibri.social *unclosed"
+        );
+        let serialized = facets_to_colibri_json(&facets);
+        let has_type = |t: &str| {
+            serialized.iter().any(|f| {
+                f["features"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|feat| feat["$type"] == t))
+            })
+        };
+        assert!(has_type("social.colibri.beta.richtext.facet#mention"));
+        assert!(has_type("social.colibri.beta.richtext.facet#bold"));
+        assert!(has_type("social.colibri.beta.richtext.facet#italic"));
+        assert!(has_type("social.colibri.beta.richtext.facet#strikethrough"));
+        assert!(has_type("social.colibri.beta.richtext.facet#underline"));
+        assert!(has_type("social.colibri.beta.richtext.facet#spoiler"));
+        assert!(has_type("social.colibri.beta.richtext.facet#code"));
+        assert!(has_type("social.colibri.beta.richtext.facet#channel"));
+        assert!(has_type("social.colibri.beta.richtext.facet#link"));
+        assert!(has_type("social.colibri.beta.richtext.facet#customEmoji"));
+
+        let ce_count = serialized
+            .iter()
+            .filter(|f| f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#customEmoji")
+            .count();
+        assert_eq!(ce_count, 1, "code-span :neocat_cute: must not emit a facet");
+
+        let ch_facet = serialized
+            .iter()
+            .find(|f| f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#channel")
+            .unwrap();
+        assert_eq!(ch_facet["features"][0]["channel"], "3n5rgen");
+    }
+
+    #[test]
+    fn image_dimension_reader_supports_png_gif_webp_and_jpeg() {
+        // PNG 320x180
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&320u32.to_be_bytes());
+        png.extend_from_slice(&180u32.to_be_bytes());
+        assert_eq!(read_image_dimensions(&png), Some((320, 180)));
+
+        // GIF 64x48
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&64u16.to_le_bytes());
+        gif.extend_from_slice(&48u16.to_le_bytes());
+        assert_eq!(read_image_dimensions(&gif), Some((64, 48)));
+
+        // WebP VP8X 960x544 (stored minus 1 as 24-bit LE)
+        let mut webp = b"RIFF\x00\x00\x00\x00WEBPVP8X\x0A\x00\x00\x00\x00\x00\x00\x00".to_vec();
+        let w = 960u32 - 1;
+        let h = 544u32 - 1;
+        webp.extend_from_slice(&[w as u8, (w >> 8) as u8, (w >> 16) as u8]);
+        webp.extend_from_slice(&[h as u8, (h >> 8) as u8, (h >> 16) as u8]);
+        assert_eq!(read_image_dimensions(&webp), Some((960, 544)));
+
+        // JPEG SOF0 800x600
+        let jpeg = vec![
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x02, 0x58, 0x03, 0x20, 0x01, 0x01, 0x11,
+            0x00,
+        ];
+        assert_eq!(read_image_dimensions(&jpeg), Some((800, 600)));
+
+        // Local file cache insertion
+        let path = std::env::temp_dir().join(format!("colibri-dim-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&path, &png).unwrap();
+        let cache = MediaCache::new();
+        let hit = cache.insert_local_file("file://local-test".into(), &path).unwrap();
+        assert_eq!(hit.format, MediaFormat::Png);
+        assert!(cache.get("file://local-test").is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn client_updates_profile_status_edits_deletes_and_uploads_attachments() {
+        let log: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_c = Arc::clone(&log);
+
+        let (base_url, join) = spawn_mock_http(move |method, path, _hdrs, body| {
+            let clean = path.split('?').next().unwrap_or(path);
+            log_c
+                .lock()
+                .unwrap()
+                .push((method.to_string(), clean.to_string(), body.to_string()));
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.polyfill.getStatus") => (
+                    200,
+                    vec![],
+                    r#"{"mode":"native","pdsSupportsSpaces":true}"#.into(),
+                ),
+                ("GET", "/xrpc/com.atproto.repo.getRecord") => (
+                    200,
+                    vec![],
+                    r##"{"value":{"$type":"social.colibri.beta.actor.profile","displayName":"Old","banner":{"$type":"blob"},"theme":{"gradient":{"primary":"#111111","secondary":"#222222"},"accentColor":"#000000"}}}"##.into(),
+                ),
+                ("POST", "/xrpc/com.atproto.repo.uploadBlob") => (
+                    200,
+                    vec![],
+                    r#"{"blob":{"$type":"blob","ref":{"$link":"bafkreinew"},"mimeType":"image/png","size":24}}"#.into(),
+                ),
+                ("POST", "/xrpc/com.atproto.repo.putRecord") => (200, vec![], r#"{"uri":"at://u"}"#.into()),
+                ("POST", "/xrpc/social.colibri.beta.actor.setStatus") => (
+                    200,
+                    vec![],
+                    r#"{"presence":{"onlineState":"away","activities":[]}}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.actor.getProfile") => (
+                    200,
+                    vec![],
+                    r##"{"profile":{"did":"did:plc:me","handle":"me.dplc.rip","displayName":"New Me","description":"My bio","pronouns":"he/him","syncBluesky":false,"theme":{"accentColor":"#5865f2","bannerColor":"#1e1f22"},"presence":{"onlineState":"away","activities":[]}}}"##.into(),
+                ),
+                ("POST", "/xrpc/com.atproto.space.createRecord") => (200, vec![], r#"{"uri":"at://m"}"#.into()),
+                ("GET", "/xrpc/com.atproto.space.getRecord") => (
+                    200,
+                    vec![],
+                    r#"{"value":{"$type":"social.colibri.beta.message","text":"orig","createdAt":"2026-12-30T10:00:00Z","attachments":[{"name":"pic.png","blob":{"$type":"blob"}}]}}"#.into(),
+                ),
+                ("POST", "/xrpc/com.atproto.space.putRecord") => (200, vec![], r#"{"uri":"at://m"}"#.into()),
+                ("POST", "/xrpc/com.atproto.space.deleteRecord") => (200, vec![], r#"{}"#.into()),
+                ("GET", "/xrpc/com.atproto.space.listRecords") => (
+                    200,
+                    vec![],
+                    r#"{"records":[{"uri":"at:space/ch/did:plc:me/social.colibri.beta.reaction/rx123","value":{"emoji":"🔥","target":{"did":"did:plc:a","rkey":"msg1"}}}]}"#.into(),
+                ),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Old".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url.clone(),
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http.clone(), session);
+
+        // Write a tiny valid PNG header for avatar & attachment upload tests.
+        let tmp_png = std::env::temp_dir().join(format!("colibri-up-{}.png", uuid::Uuid::new_v4()));
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&16u32.to_be_bytes());
+        std::fs::write(&tmp_png, &png).unwrap();
+
+        let summary = client
+            .update_profile(&ProfileUpdateInput {
+                display_name: "New Me".into(),
+                description: "My bio".into(),
+                pronouns: "he/him".into(),
+                sync_bluesky: false,
+                accent_color: Some("#5865f2".into()),
+                banner_color: Some("#1e1f22".into()),
+                avatar_local_path: Some(tmp_png.to_string_lossy().into_owned()),
+                clear_avatar: false,
+            })
+            .unwrap();
+        assert_eq!(summary.display_name, "New Me");
+
+        client
+            .set_presence_status(&StatusUpdateInput {
+                online_state: "idle".into(), // normalized to "away"
+                status_text: Some("Coffee break".into()),
+                status_emoji: Some("☕".into()),
+            })
+            .unwrap();
+
+        client
+            .send_message(
+                "at:space/ch",
+                "did:web:api.colibri.social",
+                "with photo",
+                &[],
+                None,
+                &[PendingAttachment {
+                    local_path: tmp_png.to_string_lossy().into_owned(),
+                    file_name: "pic.png".into(),
+                    mime_type: "image/png".into(),
+                    alt: "tiny".into(),
+                    spoiler: false,
+                    width: None,
+                    height: None,
+                    byte_size: png.len() as u64,
+                }],
+            )
+            .unwrap();
+
+        let updated_at = client
+            .edit_message(
+                "at:space/ch",
+                "did:web:api.colibri.social",
+                "msg1",
+                "edited text",
+                &[],
+                "2026-12-30T10:00:00Z",
+                None,
+            )
+            .unwrap();
+        assert!(!updated_at.is_empty());
+
+        client
+            .delete_message("at:space/ch", "did:web:api.colibri.social", "msg1")
+            .unwrap();
+
+        client
+            .remove_reaction("at:space/ch", "did:web:api.colibri.social", "msg1", "🔥", None)
+            .unwrap();
+
+        let _ = http.get(format!("{base_url}/__stop")).send();
+        let _ = join.join();
+        let _ = std::fs::remove_file(&tmp_png);
+
+        let recorded = log.lock().unwrap();
+        // Verify putRecord preserved existing banner and theme.gradient!
+        let put_profile = recorded
+            .iter()
+            .find(|(m, p, _)| m == "POST" && p == "/xrpc/com.atproto.repo.putRecord")
+            .unwrap();
+        assert!(put_profile.2.contains(r#""banner""#));
+        assert!(put_profile.2.contains(r#""gradient""#));
+        assert!(put_profile.2.contains(r#""bafkreinew""#));
+
+        // Verify setStatus normalized "idle" -> "away".
+        let set_status = recorded
+            .iter()
+            .find(|(_, p, _)| p == "/xrpc/social.colibri.beta.actor.setStatus")
+            .unwrap();
+        assert!(set_status.2.contains(r#""onlineState":"away""#));
+
+        // Verify edit_message preserved existing attachments and set updatedAt.
+        let edit_req = recorded
+            .iter()
+            .find(|(m, p, _)| m == "POST" && p == "/xrpc/com.atproto.space.putRecord")
+            .unwrap();
+        assert!(edit_req.2.contains(r#""attachments""#));
+        assert!(edit_req.2.contains(r#""updatedAt""#));
+
+        // Verify remove_reaction deleted rx123.
+        let rx_del = recorded
+            .iter()
+            .find(|(m, p, b)| {
+                m == "POST" && p == "/xrpc/com.atproto.space.deleteRecord" && b.contains("rx123")
+            });
+        assert!(rx_del.is_some());
+    }
+
+    #[test]
+    fn bluemoji_facets_pack_links_and_http_endpoints_work() {
+        assert_eq!(
+            parse_colibri_pack_link(
+                "https://colibri.social/emoji/did:plc:hhi5ppq45rmexzxcld2f2vzx/3n5kkurvgfs2c"
+            ),
+            Some((
+                "did:plc:hhi5ppq45rmexzxcld2f2vzx".to_string(),
+                "3n5kkurvgfs2c".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_colibri_pack_link("at://did:plc:abc/blue.moji.packs.pack/rkey1"),
+            Some(("did:plc:abc".to_string(), "rkey1".to_string()))
+        );
+        assert_eq!(
+            parse_colibri_pack_link("https://colibri.social/channels/123"),
+            None
+        );
+
+        let log: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_c = Arc::clone(&log);
+
+        let (base_url, join) = spawn_mock_http(move |method, path, _hdrs, body| {
+            let clean = path.split('?').next().unwrap_or(path);
+            log_c
+                .lock()
+                .unwrap()
+                .push((method.to_string(), path.to_string(), body.to_string()));
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.polyfill.getStatus") => (
+                    200,
+                    vec![],
+                    r#"{"mode":"native","pdsSupportsSpaces":true}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.emoji.getEmojis") => (
+                    200,
+                    vec![],
+                    r#"{"emojis":[{"uri":"at://did:plc:em/blue.moji.collection.item/neocat_cute","cid":"bafyreiem","provider":"blue.moji","owner":"did:plc:em","name":"neocat_cute","images":[{"cid":"bafywebp","format":"webp","animated":false,"mimeType":"image/webp","size":1200,"pixels":128},{"cid":"bafylottie","format":"lottie","animated":true,"mimeType":"application/json","size":900,"pixels":128}]}]}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.emoji.getLibrary") => (
+                    200,
+                    vec![],
+                    r#"{"library":{"own":{"owner":"did:plc:me","emojis":[],"packs":[]},"follows":[{"uri":"at:space/did:plc:me/social.colibri.beta.actor.preferences/self/did:plc:me/social.colibri.beta.emoji.follow/f123","kind":"pack","pack":{"uri":"at://did:plc:em/blue.moji.packs.pack/p1","owner":"did:plc:em","name":"Neocat","description":"Cute cats","emojis":["at://did:plc:em/blue.moji.collection.item/neocat_cute"]},"emojis":[{"uri":"at://did:plc:em/blue.moji.collection.item/neocat_cute","owner":"did:plc:em","name":"neocat_cute","images":[{"cid":"bafywebp","format":"webp","animated":false}]}]}]}}"#.into(),
+                ),
+                ("GET", "/xrpc/social.colibri.beta.emoji.getCatalog") => (
+                    200,
+                    vec![],
+                    r#"{"catalog":{"owner":"did:plc:em","emojis":[{"uri":"at://did:plc:em/blue.moji.collection.item/neocat_cofe","owner":"did:plc:em","name":"neocat_cofe","images":[{"cid":"bafycofe","format":"png","animated":false}]}],"packs":[{"uri":"at://did:plc:em/blue.moji.packs.pack/p1","owner":"did:plc:em","name":"Neocat","description":"Cute cats","emojis":["at://did:plc:em/blue.moji.collection.item/neocat_cofe"]}]}}"#.into(),
+                ),
+                ("GET", "/xrpc/com.atproto.space.listRecords") | ("GET", "/xrpc/social.colibri.beta.message.listMessages") => (
+                    200,
+                    vec![],
+                    r#"{"messages":[{"uri":"at://did:plc:a/social.colibri.beta.message/m1","rkey":"m1","channel":"at:space/ch","author":{"did":"did:plc:a","handle":"a.bsky.social","displayName":"A"},"text":":neocat_cute: :legacy_blob:","createdAt":"2026-12-30T10:00:00Z","facets":[{"index":{"byteStart":0,"byteEnd":13},"features":[{"$type":"social.colibri.beta.richtext.facet#customEmoji","uri":"at://did:plc:em/blue.moji.collection.item/neocat_cute","cid":"bafywebp"}]},{"index":{"byteStart":14,"byteEnd":27},"features":[{"$type":"blue.moji.richtext.facet","did":"did:plc:old","name":"legacy_blob","formats":{"webp_128":"bafyoldwebp","png_128":true}}]}],"reactions":[{"emoji":":neocat_cute:","count":2,"reacted":false,"customEmoji":{"uri":"at://did:plc:em/blue.moji.collection.item/neocat_cute","cid":"bafywebp"}}]}]}"#.into(),
+                ),
+                ("POST", "/xrpc/com.atproto.space.createRecord") => (200, vec![], r#"{"uri":"at://r"}"#.into()),
+                ("POST", "/xrpc/social.colibri.beta.emoji.putFollow") => (200, vec![], r#"{}"#.into()),
+                ("POST", "/xrpc/com.atproto.space.deleteRecord") => (200, vec![], r#"{}"#.into()),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url.clone(),
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http.clone(), session);
+
+        let hydrated = client
+            .get_emojis(&["at://did:plc:em/blue.moji.collection.item/neocat_cute".into()])
+            .unwrap();
+        assert_eq!(hydrated.len(), 1);
+        assert_eq!(hydrated[0].shortcode, ":neocat_cute:");
+        assert_eq!(
+            hydrated[0].image_url.as_deref(),
+            Some("https://api.colibri.social/xrpc/social.colibri.beta.blob.get?did=did%3Aplc%3Aem&cid=bafywebp")
+        );
+
+        let lib = client.get_emoji_library().unwrap();
+        assert_eq!(lib.followed_packs.len(), 1);
+        assert_eq!(lib.followed_packs[0].follow_rkey.as_deref(), Some("f123"));
+        assert_eq!(lib.followed_emojis.len(), 1);
+
+        let catalog = client.get_emoji_catalog("did:plc:em").unwrap();
+        assert_eq!(catalog.emojis.len(), 1);
+        assert_eq!(catalog.packs.len(), 1);
+
+        let follow_rkey = client
+            .follow_emoji_subject("at://did:plc:em/blue.moji.packs.pack/p1")
+            .unwrap();
+        client.unfollow_emoji(&follow_rkey).unwrap();
+
+        client
+            .add_reaction(
+                "at:space/ch",
+                "did:web:api.colibri.social",
+                "did:plc:a",
+                "m1",
+                "at://did:plc:a/social.colibri.beta.message/m1",
+                ":neocat_cute:",
+                Some((
+                    "at://did:plc:em/blue.moji.collection.item/neocat_cute",
+                    Some("bafywebp"),
+                )),
+            )
+            .unwrap();
+
+        let _ = http.get(format!("{base_url}/__stop")).send();
+        let _ = join.join();
+
+        let recorded = log.lock().unwrap();
+        assert!(recorded
+            .iter()
+            .any(|(m, p, _)| m == "GET" && p.starts_with("/xrpc/social.colibri.beta.emoji.getCatalog?owner=did%3Aplc%3Aem")));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "POST"
+                && p == "/xrpc/com.atproto.space.createRecord"
+                && b.contains(r#""customEmoji""#)
+                && b.contains("neocat_cute")
+        }));
+        assert!(recorded
+            .iter()
+            .any(|(m, p, _)| m == "POST" && p == "/xrpc/social.colibri.beta.emoji.putFollow"));
+        assert!(recorded.iter().any(|(m, p, b)| {
+            m == "POST"
+                && p == "/xrpc/com.atproto.space.deleteRecord"
+                && b.contains("social.colibri.beta.emoji.follow")
+        }));
+
+        // Direct unit check on map_raw_message parsing both #customEmoji and blue.moji.richtext.facet
+        let raw_msg = r#"{
+            "uri":"at://did:plc:a/social.colibri.beta.message/m1",
+            "rkey":"m1",
+            "channel":"at:space/ch",
+            "author":{"did":"did:plc:a","handle":"a.bsky.social","displayName":"A"},
+            "text":":neocat_cute: :legacy_blob:",
+            "createdAt":"2026-12-30T10:00:00Z",
+            "facets":[
+                {"index":{"byteStart":0,"byteEnd":13},"features":[{"$type":"social.colibri.beta.richtext.facet#customEmoji","uri":"at://did:plc:em/blue.moji.collection.item/neocat_cute","cid":"bafywebp"}]},
+                {"index":{"byteStart":14,"byteEnd":27},"features":[{"$type":"blue.moji.richtext.facet","did":"did:plc:old","name":"legacy_blob","formats":{"webp_128":"bafyoldwebp","png_128":true}}]}
+            ],
+            "reactions":[{"emoji":":neocat_cute:","count":2,"reacted":false,"customEmoji":{"uri":"at://did:plc:em/blue.moji.collection.item/neocat_cute","cid":"bafywebp"}}]
+        }"#;
+        let parsed: atproto_client::RawMessageView = serde_json::from_str(raw_msg).unwrap();
+        let msg = atproto_client::map_raw_message(parsed, "did:plc:me", DEFAULT_APPVIEW_URL);
+        assert_eq!(msg.reactions[0].custom_emoji_uri.as_deref(), Some("at://did:plc:em/blue.moji.collection.item/neocat_cute"));
+        assert_eq!(msg.facets.len(), 2);
+        assert!(matches!(
+            &msg.facets[0].features[0],
+            FacetFeature::CustomEmoji { uri, cid, .. }
+            if uri == "at://did:plc:em/blue.moji.collection.item/neocat_cute" && cid.as_deref() == Some("bafywebp")
+        ));
+        assert!(matches!(
+            &msg.facets[1].features[0],
+            FacetFeature::CustomEmoji { name, image_url, .. }
+            if name.as_deref() == Some("legacy_blob") && image_url.as_deref().is_some_and(|u| u.contains("bafyoldwebp"))
+        ));
+    }
+
+    #[test]
+    fn parse_iso_and_separator_labels_cover_rollover_and_two_hour_gap() {
+        let z = parse_iso_unix_secs("2026-12-30T18:00:00Z").unwrap();
+        let frac = parse_iso_unix_secs("2026-12-30T18:00:00.123Z").unwrap();
+        let plus = parse_iso_unix_secs("2026-12-30T20:00:00+02:00").unwrap();
+        let minus = parse_iso_unix_secs("2026-12-30T12:00:00-06:00").unwrap();
+        assert_eq!(z, frac);
+        assert_eq!(z, plus);
+        assert_eq!(z, minus);
+
+        let now = LocalDateTime { year: 2026, month: 12, day: 30, hour: 17, minute: 0 };
+        let prev_yesterday = LocalDateTime { year: 2026, month: 12, day: 29, hour: 23, minute: 50 };
+        let curr_today = LocalDateTime { year: 2026, month: 12, day: 30, hour: 0, minute: 5 };
+        assert_eq!(
+            format_separator_between_local(1_000, prev_yesterday, 1_900, curr_today, now).as_deref(),
+            Some("Today")
+        );
+
+        let prev_two_days = LocalDateTime { year: 2026, month: 12, day: 28, hour: 20, minute: 0 };
+        assert_eq!(
+            format_separator_between_local(1_000, prev_two_days, 2_000, prev_yesterday, now).as_deref(),
+            Some("Yesterday")
+        );
+
+        let prev_older = LocalDateTime { year: 2026, month: 11, day: 4, hour: 9, minute: 0 };
+        let curr_older = LocalDateTime { year: 2026, month: 11, day: 5, hour: 9, minute: 0 };
+        assert_eq!(
+            format_separator_between_local(1_000, prev_older, 90_000, curr_older, now).as_deref(),
+            Some("Nov 5")
+        );
+
+        let prev_2025 = LocalDateTime { year: 2025, month: 12, day: 30, hour: 10, minute: 0 };
+        let curr_2025 = LocalDateTime { year: 2025, month: 12, day: 31, hour: 10, minute: 0 };
+        assert_eq!(
+            format_separator_between_local(1_000, prev_2025, 90_000, curr_2025, now).as_deref(),
+            Some("Dec 31, 2025")
+        );
+
+        let earlier = LocalDateTime { year: 2026, month: 12, day: 30, hour: 10, minute: 0 };
+        let almost_two_hours = LocalDateTime { year: 2026, month: 12, day: 30, hour: 11, minute: 59 };
+        let two_hours_later = LocalDateTime { year: 2026, month: 12, day: 30, hour: 12, minute: 0 };
+        assert_eq!(
+            format_separator_between_local(10_000, earlier, 17_199, almost_two_hours, now),
+            None
+        );
+        assert_eq!(
+            format_separator_between_local(10_000, earlier, 17_200, two_hours_later, now).as_deref(),
+            Some("12:00")
+        );
+    }
+
+    #[test]
+    fn parse_colibri_internal_link_handles_supported_routes_and_skips_unknown() {
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/emoji/did:plc:em/pack1"),
+            Some(ColibriInternalLink::EmojiPack {
+                owner_did: "did:plc:em".into(),
+                pack_rkey: "pack1".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link(
+                "at://did:plc:alice/social.colibri.beta.message/3kabc123"
+            ),
+            Some(ColibriInternalLink::MessageUri {
+                uri: "at://did:plc:alice/social.colibri.beta.message/3kabc123".into(),
+                rkey: "3kabc123".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/c/did:plc:sp/general/msg-9"),
+            Some(ColibriInternalLink::Navigate {
+                community: Some("did:plc:sp".into()),
+                channel: Some("general".into()),
+                message: Some("msg-9".into()),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link(
+                "https://www.colibri.social/communities/club.bsky.social/channels/chat/messages/m42"
+            ),
+            Some(ColibriInternalLink::Navigate {
+                community: Some("club.bsky.social".into()),
+                channel: Some("chat".into()),
+                message: Some("m42".into()),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/app/c/club.bsky.social/dev"),
+            Some(ColibriInternalLink::Navigate {
+                community: Some("club.bsky.social".into()),
+                channel: Some("dev".into()),
+                message: None,
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/invite/abc123"),
+            Some(ColibriInternalLink::Invite {
+                code: "abc123".into(),
+                community: None,
+                url: "https://colibri.social/invite/abc123".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/app/i/xyz789"),
+            Some(ColibriInternalLink::Invite {
+                code: "xyz789".into(),
+                community: None,
+                url: "https://colibri.social/app/i/xyz789".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("at://did:plc:sp/social.colibri.channel.text/ch1"),
+            Some(ColibriInternalLink::Navigate {
+                community: Some("did:plc:sp".into()),
+                channel: Some("ch1".into()),
+                message: None,
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("at://did:plc:alice/social.colibri.message/m1"),
+            Some(ColibriInternalLink::MessageUri {
+                uri: "at://did:plc:alice/social.colibri.message/m1".into(),
+                rkey: "m1".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("at:space/did:plc:sp/social.colibri.beta.channel/ch2"),
+            Some(ColibriInternalLink::Navigate {
+                community: Some("did:plc:sp".into()),
+                channel: Some("at:space/did:plc:sp/social.colibri.beta.channel/ch2".into()),
+                message: None,
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("at:space/did:plc:sp/social.colibri.beta.message/m2"),
+            Some(ColibriInternalLink::MessageUri {
+                uri: "at:space/did:plc:sp/social.colibri.beta.message/m2".into(),
+                rkey: "m2".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/did:plc:sp/general/msg-1"),
+            Some(ColibriInternalLink::Navigate {
+                community: Some("did:plc:sp".into()),
+                channel: Some("general".into()),
+                message: Some("msg-1".into()),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/channel/ch1/msg-2"),
+            Some(ColibriInternalLink::Navigate {
+                community: None,
+                channel: Some("ch1".into()),
+                message: Some("msg-2".into()),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/m/3kabc"),
+            Some(ColibriInternalLink::MessageUri {
+                uri: "https://colibri.social/m/3kabc".into(),
+                rkey: "3kabc".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/join/abc123"),
+            Some(ColibriInternalLink::Invite {
+                code: "abc123".into(),
+                community: None,
+                url: "https://colibri.social/join/abc123".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/invite/did:plc:sp1/abc123"),
+            Some(ColibriInternalLink::Invite {
+                code: "abc123".into(),
+                community: Some("did:plc:sp1".into()),
+                url: "https://colibri.social/invite/did:plc:sp1/abc123".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/invite/did%3Aplc%3Asp1/abc123"),
+            Some(ColibriInternalLink::Invite {
+                code: "abc123".into(),
+                community: Some("did:plc:sp1".into()),
+                url: "https://colibri.social/invite/did%3Aplc%3Asp1/abc123".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/app/invite/did:plc:sp1/abc123"),
+            Some(ColibriInternalLink::Invite {
+                code: "abc123".into(),
+                community: Some("did:plc:sp1".into()),
+                url: "https://colibri.social/app/invite/did:plc:sp1/abc123".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://colibri.social/app/emoji/did:plc:em/pack1"),
+            Some(ColibriInternalLink::EmojiPack {
+                owner_did: "did:plc:em".into(),
+                pack_rkey: "pack1".into(),
+            })
+        );
+        assert_eq!(
+            parse_colibri_internal_link("https://example.com/c/foo/bar"),
+            None
+        );
+    }
+
+    #[test]
+    fn invitation_get_and_join_endpoints_parse_joined_and_pending() {
+        let log: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let log_c = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _hdrs, body| {
+            let clean = path.split('?').next().unwrap_or(path);
+            log_c
+                .lock()
+                .unwrap()
+                .push((method.to_string(), path.to_string(), body.to_string()));
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.community.getInvitation") => (
+                    200,
+                    vec![],
+                    r#"{"invitation":{"code":"abc123","active":true},"community":{"did":"did:plc:sp1","handle":"club.colibri.social","managingApp":"did:web:api.colibri.social","name":"Club","description":"Hangout","picture":"https://cdn.example.com/club.png","memberCount":42,"requiresApprovalToJoin":false,"viewer":{"isMember":false}}}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.community.join") => {
+                    if body.contains("pending_code") {
+                        (200, vec![], r#"{"status":"pending"}"#.into())
+                    } else {
+                        (200, vec![], r#"{"status":"joined"}"#.into())
+                    }
+                }
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+
+        let inv = client.get_invitation("abc123", Some("did:plc:sp1")).unwrap();
+        assert_eq!(inv.code, "abc123");
+        assert!(inv.active);
+        assert_eq!(inv.community_did, "did:plc:sp1");
+        assert_eq!(inv.community_name, "Club");
+        assert_eq!(inv.member_count, 42);
+        assert!(!inv.is_member);
+
+        assert_eq!(
+            client.join_community("did:plc:sp1", Some("abc123")).unwrap(),
+            JoinCommunityOutcome::Joined
+        );
+        assert_eq!(
+            client
+                .join_community("did:plc:sp1", Some("pending_code"))
+                .unwrap(),
+            JoinCommunityOutcome::Pending
+        );
+        drop(client);
+        drop(join);
+
+        let calls = log.lock().unwrap();
+        assert!(calls.iter().any(|(m, p, _)| m == "GET"
+            && p == "/xrpc/social.colibri.beta.community.getInvitation?code=abc123&community=did%3Aplc%3Asp1"));
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.community.join"
+            && b.contains(r#""community":"did:plc:sp1""#)
+            && b.contains(r#""invitation":"abc123""#)));
+    }
+}

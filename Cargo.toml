@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/colibri-core",
-    "crates/colibri-ui-models",
-    "crates/colibri-state",
-    "crates/colibri-gpui",
-    "crates/colibri-ffi",
+    "crates/cola-core",
+    "crates/cola-ui-models",
+    "crates/cola-state",
+    "crates/cola-gpui",
+    "crates/cola-ffi",
 ]
 
 [workspace.package]
@@ -15,16 +15,14 @@ version = "0.1.0"
 
 [workspace.dependencies]
 # Internal workspace crates
-colibri-core = { path = "crates/colibri-core" }
-colibri-ui-models = { path = "crates/colibri-ui-models" }
-colibri-state = { path = "crates/colibri-state" }
-colibri-gpui = { path = "crates/colibri-gpui" }
+cola-core = { path = "crates/cola-core" }
+cola-ui-models = { path = "crates/cola-ui-models" }
+cola-state = { path = "crates/cola-state" }
+cola-gpui = { path = "crates/cola-gpui" }
 
 # Pinned GPUI stack (stock official Zed GPUI; no custom fork)
 gpui = { version = "=0.3.0", default-features = false }
 gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "311927178ddaf611a997b2f0db39483d9f093350", default-features = false }
-# Pinned for Phase 2 readiness without pulling heavy tree-sitter / desktop deps in Phase 1
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "5e6fdb4bd721185b574735f66b1cba4386707f07", default-features = false, features = ["gpui-pre"] }
 
 # Shared pure-Rust dependencies
 serde = { version = "1.0", features = ["derive"] }
@@ -45,8 +43,11 @@ base64 = "0.22"
 rand = "0.8"
 url = "2.5"
 
-# Platform-specific dependencies (used only by colibri-ffi)
+# Platform-specific dependencies (used only by cola-ffi)
 jni = "0.22"
 ndk = { version = "0.9", features = ["nativewindow"] }
 android_logger = "0.15"
 objc2 = "0.6"
+
+[profile.dev.package."*"]
+opt-level = 2

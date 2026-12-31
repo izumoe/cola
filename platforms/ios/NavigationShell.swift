@@ -1,4 +1,13 @@
 import SwiftUI
+import UIKit
+import AVKit
+import AVFoundation
+
+private enum DrawerTab: Hashable {
+    case spaces
+    case profile
+    case settings
+}
 
 private struct IosReactionPickerTarget: Identifiable {
     let sheetId: String
@@ -6,16 +15,23 @@ private struct IosReactionPickerTarget: Identifiable {
     var id: String { "\(sheetId):\(messageId)" }
 }
 
-private let iosComposerEmojiDrawerHeight: CGFloat = 360
-
-/// SwiftUI NavigationStack compositing genuine Liquid Glass chrome over the live GPUI CAMetalLayer.
+/// SwiftUI NavigationStack compositing native chrome over the embedded GPUI CAMetalLayer.
 struct NavigationShell: View {
-    @ObservedObject var bridge: ColibriBridge
-    @State private var showDrawer = false
+    @ObservedObject var bridge: ColaBridge
+    @Namespace private var glassMorphNamespace
+    @State private var drawerOpen = false
+    @State private var drawerTab: DrawerTab = .spaces
+    @State private var drawerDragOffset: CGFloat = 0
+    @State private var isDraggingDrawer = false
     @State private var showComposerEmojiDrawer = false
+    @State private var observedKeyboardHeight: CGFloat = 0
     @State private var reactionPickerTarget: IosReactionPickerTarget? = nil
     @State private var pendingEmojiInsert: (UInt64, String)? = nil
     @State private var emojiInsertSeq: UInt64 = 0
+
+    @AppStorage("cola.edgeSwipeDrawer") private var edgeSwipeDrawer = true
+    @AppStorage("cola.hapticsEnabled") private var hapticsEnabled = true
+    @AppStorage("cola.showChannelTopics") private var showChannelTopics = false
 
     var body: some View {
         let snapshot = bridge.snapshot
@@ -29,111 +45,35 @@ struct NavigationShell: View {
         if showAuthGate {
             AuthScreen(auth: snapshot.auth, onEvent: bridge.dispatch)
         } else {
-            NavigationStack {
-                GeometryReader { geo in
-                    ZStack {
-                        GPUIHostView()
-                            .ignoresSafeArea()
+            GeometryReader { geo in
+                    let drawerWidth = geo.size.width
+                    let baseOffset: CGFloat = drawerOpen ? drawerWidth : 0
+                    let currentOffset = min(max(baseOffset + drawerDragOffset, 0), drawerWidth)
+                    let progress = drawerWidth > 0 ? currentOffset / drawerWidth : 0
 
-                        VStack(spacing: 0) {
-                            floatingTopBar(snapshot: snapshot)
-                                .background(
-                                    GeometryReader { barGeo in
-                                        Color.clear
-                                            .onAppear {
-                                                bridge.dispatch(.topChromeHeightChanged(height: Float(barGeo.size.height)))
-                                            }
-                                            .onChange(of: barGeo.size.height) { _, h in
-                                                bridge.dispatch(.topChromeHeightChanged(height: Float(h)))
-                                            }
-                                    }
-                                )
-                            Spacer()
-                            ComposerDock(
-                                composer: snapshot.composer,
-                                members: snapshot.members,
-                                channels: snapshot.channels,
-                                customEmojis: snapshot.customEmojis,
-                                emojiPacks: snapshot.emojiPacks,
-                                onOpenEmojiPicker: {
-                                    if showComposerEmojiDrawer {
-                                        showComposerEmojiDrawer = false
-                                    } else {
-                                        UIApplication.shared.sendAction(
-                                            #selector(UIResponder.resignFirstResponder),
-                                            to: nil,
-                                            from: nil,
-                                            for: nil
-                                        )
-                                        showComposerEmojiDrawer = true
-                                    }
-                                },
-                                isEmojiPickerOpen: showComposerEmojiDrawer,
-                                pendingEmojiInsert: pendingEmojiInsert,
-                                onConsumeEmojiInsert: { pendingEmojiInsert = nil },
-                                onEvent: bridge.dispatch
-                            )
-                            if showComposerEmojiDrawer {
-                                EmojiPickerSheetView(
-                                    emojiPacks: snapshot.emojiPacks,
-                                    customEmojis: snapshot.customEmojis,
-                                    isDocked: true,
-                                    onPickUnicode: { glyph in
-                                        emojiInsertSeq += 1
-                                        pendingEmojiInsert = (emojiInsertSeq, glyph)
-                                    },
-                                    onPickCustomEmoji: { em in
-                                        emojiInsertSeq += 1
-                                        pendingEmojiInsert = (emojiInsertSeq, "\(em.shortcode) ")
-                                    },
-                                    onInspectPack: { pack in
-                                        if let rkey = pack.packRkey, !pack.ownerDid.isEmpty, !rkey.isEmpty {
-                                            showComposerEmojiDrawer = false
-                                            bridge.dispatch(.openEmojiPackSheet(ownerDid: pack.ownerDid, packRkey: rkey))
-                                        }
-                                    },
-                                    onDismiss: { showComposerEmojiDrawer = false }
-                                )
-                                .frame(height: iosComposerEmojiDrawerHeight)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                        .fill(.ultraThinMaterial)
-                                        .ignoresSafeArea(edges: .bottom)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                        .strokeBorder(.primary.opacity(0.08), lineWidth: 0.75)
-                                        .ignoresSafeArea(edges: .bottom)
-                                )
-                            }
-                        }
+                    ZStack(alignment: .leading) {
+                        drawerLayer(snapshot: snapshot, drawerWidth: drawerWidth, progress: progress)
+                        mainChatPane(
+                            snapshot: snapshot,
+                            drawerWidth: drawerWidth,
+                            baseOffset: baseOffset,
+                            currentOffset: currentOffset,
+                            progress: progress
+                        )
+                        sharedBottomDock(snapshot: snapshot, progress: progress)
                     }
                     .onAppear { reportSafeAreas(geo.safeAreaInsets) }
                     .onChange(of: geo.safeAreaInsets) { _, insets in reportSafeAreas(insets) }
                     .onChange(of: showComposerEmojiDrawer) { _, open in
+                        let drawerHeight = observedKeyboardHeight > 120 ? observedKeyboardHeight : 340
                         bridge.dispatch(.keyboardInsetChanged(
-                            height: open ? Float(iosComposerEmojiDrawerHeight) : 0,
-                            animationDurationMs: 200
+                            height: open ? Float(drawerHeight) : 0,
+                            animationDurationMs: 220
                         ))
                     }
                 }
-                .toolbar(.hidden, for: .navigationBar)
                 .preferredColorScheme(snapshot.isDark ? .dark : .light)
-                .sheet(isPresented: $showDrawer) {
-                    SpaceChannelDrawer(
-                        snapshot: snapshot,
-                        onSelectSpace: { bridge.dispatch(.spaceSelected(spaceId: $0)) },
-                        onSelectChannel: { spaceId, channelId in
-                            bridge.dispatch(.channelSelected(spaceId: spaceId, channelId: channelId))
-                            showDrawer = false
-                        },
-                        onOpenAccount: {
-                            showDrawer = false
-                            bridge.dispatch(.openAccountSheet)
-                        }
-                    )
-                    .presentationDetents([.medium, .large])
-                }
+                .tint(ColaTheme.accent)
                 .sheet(item: $reactionPickerTarget) { target in
                     EmojiPickerSheetView(
                         emojiPacks: snapshot.emojiPacks,
@@ -188,7 +128,26 @@ struct NavigationShell: View {
                             bridge.dispatch(.sheetDismissed(id: sheet.id))
                         }
                     )
-                    .presentationDetents(sheet.detent == .large ? [.large] : [.medium, .large])
+                    .presentationDetents(
+                        {
+                            if case let .messageDetail(_, _, _, _, _, _, _, _, _, _, isMine, _) = sheet.payload {
+                                return [.height(isMine ? 394 : 294)]
+                            }
+                            return sheet.detent == .large ? [.large] : [.medium, .large]
+                        }()
+                    )
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                }
+                .fullScreenCover(item: $bridge.activeVideo) { target in
+                    NativeVideoPlayerSheet(target: target) {
+                        bridge.activeVideo = nil
+                    }
+                }
+                .fullScreenCover(item: $bridge.activeImage) { target in
+                    NativeImageLightboxSheet(target: target) {
+                        bridge.activeImage = nil
+                    }
                 }
                 .confirmationDialog(
                     "Message Actions",
@@ -212,57 +171,551 @@ struct NavigationShell: View {
                         }
                     }
                 }
+        }
+    }
+
+    @ViewBuilder
+    private func drawerLayer(snapshot: ViewSnapshot, drawerWidth: CGFloat, progress: CGFloat) -> some View {
+        Group {
+            switch drawerTab {
+            case .spaces:
+                SpaceChannelDrawer(
+                    snapshot: snapshot,
+                    onSelectSpace: { bridge.dispatch(.spaceSelected(spaceId: $0)) },
+                    onReorderSpaces: { bridge.dispatch(.reorderSpaces(spaceIds: $0)) },
+                    onSelectChannel: { spaceId, channelId in
+                        bridge.dispatch(.channelSelected(spaceId: spaceId, channelId: channelId))
+                        setDrawer(open: false)
+                    }
+                )
+            case .profile:
+                let auth = snapshot.auth
+                ScrollView {
+                    AccountProfileSheetView(
+                        displayName: auth.displayName ?? auth.handle ?? "Account",
+                        handle: auth.handle ?? "",
+                        did: auth.did ?? "",
+                        avatarUrl: auth.avatarUrl,
+                        avatarLocalPath: auth.avatarLocalPath,
+                        descriptionText: auth.description,
+                        pronouns: auth.pronouns,
+                        accentColor: auth.accentColor,
+                        bannerColor: auth.bannerColor,
+                        onlineState: auth.onlineState,
+                        statusText: auth.statusText,
+                        statusEmoji: auth.statusEmoji,
+                        canEdit: auth.status == .signedIn,
+                        pdsUrl: auth.pdsUrl ?? "",
+                        appviewUrl: auth.appviewUrl,
+                        authMethodLabel: auth.authMethod == .oauth ? "OAuth" : (auth.authMethod == .demo ? "Demo" : "App Password"),
+                        onAction: { action in
+                            switch action {
+                            case .signOut:
+                                setDrawer(open: false)
+                                bridge.dispatch(.signOut)
+                            case .switchToDemo:
+                                setDrawer(open: false)
+                                bridge.dispatch(.enterDemoMode)
+                            case .openEditProfile:
+                                bridge.dispatch(.openAccountSheet)
+                            case .close:
+                                withAnimation(.easeInOut(duration: 0.18)) { drawerTab = .spaces }
+                            default:
+                                break
+                            }
+                        },
+                        onEvent: bridge.dispatch
+                    )
+                    .padding(20)
+                    .padding(.bottom, 88)
+                }
+                .background(ColaTheme.surface(isDark: snapshot.isDark).ignoresSafeArea())
+            case .settings:
+                SettingsSheetView(
+                    snapshot: snapshot,
+                    onEvent: bridge.dispatch,
+                    onDismiss: {
+                        withAnimation(.easeInOut(duration: 0.18)) { drawerTab = .spaces }
+                    },
+                    isEmbedded: true
+                )
+            }
+        }
+        .frame(width: drawerWidth)
+        .overlay(alignment: .trailing) {
+            LinearGradient(
+                colors: [.clear, Color.black.opacity((snapshot.isDark ? 0.42 : 0.16) * progress)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(width: 18)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
+        .offset(x: -drawerWidth * 0.18 * (1 - progress))
+        .opacity(progress > 0.001 ? 1 : 0)
+        .allowsHitTesting(drawerOpen)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .onChanged { value in
+                    guard drawerOpen else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if !isDraggingDrawer {
+                        guard dx < 0, abs(dx) > abs(dy) else { return }
+                        isDraggingDrawer = true
+                    }
+                    drawerDragOffset = dx
+                }
+                .onEnded { value in
+                    guard isDraggingDrawer else { return }
+                    isDraggingDrawer = false
+                    let predictedEnd = drawerWidth + value.predictedEndTranslation.width
+                    setDrawer(open: predictedEnd > drawerWidth * 0.65)
+                }
+        )
+    }
+
+    @ViewBuilder
+    private func mainChatPane(
+        snapshot: ViewSnapshot,
+        drawerWidth: CGFloat,
+        baseOffset: CGFloat,
+        currentOffset: CGFloat,
+        progress: CGFloat
+    ) -> some View {
+        ZStack(alignment: .leading) {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
+                PreviewMockFeedView(isDark: snapshot.isDark)
+                    .ignoresSafeArea()
+            } else {
+                GPUIHostView()
+                    .ignoresSafeArea()
+            }
+            #else
+            GPUIHostView()
+                .ignoresSafeArea()
+            #endif
+
+            VStack(spacing: 0) {
+                topScrollFade(isDark: snapshot.isDark)
+                Spacer()
+            }
+            .ignoresSafeArea(edges: .top)
+            .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+                floatingTopBar(snapshot: snapshot)
+                    .background(
+                        GeometryReader { barGeo in
+                            Color.clear
+                                .onAppear {
+                                    bridge.dispatch(.topChromeHeightChanged(height: Float(barGeo.size.height)))
+                                }
+                                .onChange(of: barGeo.size.height) { _, h in
+                                    bridge.dispatch(.topChromeHeightChanged(height: Float(h)))
+                                }
+                        }
+                    )
+                Spacer()
+            }
+
+            if progress > 0.001 {
+                Color.black.opacity(0.42 * progress)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        setDrawer(open: false)
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                            .onChanged { value in
+                                drawerDragOffset = value.translation.width
+                            }
+                            .onEnded { value in
+                                let predictedEnd = baseOffset + value.predictedEndTranslation.width
+                                setDrawer(open: predictedEnd > drawerWidth * 0.42)
+                            }
+                    )
+            }
+
+            if !drawerOpen && edgeSwipeDrawer {
+                Color.clear
+                    .frame(width: 28)
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea(edges: .leading)
+                    .gesture(
+                        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                            .onChanged { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                if !isDraggingDrawer {
+                                    guard dx > 0, abs(dx) > abs(dy) else { return }
+                                    isDraggingDrawer = true
+                                    dismissKeyboard()
+                                    showComposerEmojiDrawer = false
+                                }
+                                drawerDragOffset = dx
+                            }
+                            .onEnded { value in
+                                guard isDraggingDrawer else { return }
+                                isDraggingDrawer = false
+                                let predictedEnd = baseOffset + value.predictedEndTranslation.width
+                                setDrawer(open: predictedEnd > drawerWidth * 0.42)
+                            }
+                    )
+            }
+        }
+        .offset(x: currentOffset)
+        .shadow(color: .black.opacity((snapshot.isDark ? 0.36 : 0.2) * progress), radius: 16, x: -6, y: 0)
+    }
+
+    @ViewBuilder
+    private func sharedBottomDock(snapshot: ViewSnapshot, progress: CGFloat) -> some View {
+        let emojiDrawerHeight: CGFloat = observedKeyboardHeight > 120 ? observedKeyboardHeight : 340
+        let composerOpacity = max(0.0, 1.0 - progress * 1.8)
+        let navbarOpacity = max(0.0, (progress - 0.35) / 0.65)
+        let isNavbarMode = drawerOpen || progress > 0.45
+
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            sharedBottomBarRow(
+                snapshot: snapshot,
+                progress: progress,
+                composerOpacity: composerOpacity,
+                navbarOpacity: navbarOpacity,
+                isNavbarMode: isNavbarMode
+            )
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+
+            if showComposerEmojiDrawer && progress < 0.2 {
+                EmojiPickerSheetView(
+                    emojiPacks: snapshot.emojiPacks,
+                    customEmojis: snapshot.customEmojis,
+                    isDocked: true,
+                    onPickUnicode: { glyph in
+                        emojiInsertSeq += 1
+                        pendingEmojiInsert = (emojiInsertSeq, glyph)
+                    },
+                    onPickCustomEmoji: { em in
+                        emojiInsertSeq += 1
+                        pendingEmojiInsert = (emojiInsertSeq, "\(em.shortcode) ")
+                    },
+                    onInspectPack: { pack in
+                        if let rkey = pack.packRkey, !pack.ownerDid.isEmpty, !rkey.isEmpty {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                                showComposerEmojiDrawer = false
+                            }
+                            bridge.dispatch(.openEmojiPackSheet(ownerDid: pack.ownerDid, packRkey: rkey))
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                            showComposerEmojiDrawer = false
+                        }
+                    }
+                )
+                .frame(height: emojiDrawerHeight)
+                .background(
+                    ColaTheme.surface(isDark: snapshot.isDark)
+                        .ignoresSafeArea(edges: .bottom)
+                )
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(ColaTheme.hairline(isDark: snapshot.isDark))
+                        .frame(height: 1)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
     }
 
     @ViewBuilder
-    private func floatingTopBar(snapshot: ViewSnapshot) -> some View {
-        HStack(spacing: 10) {
-            Button { showDrawer = true } label: {
-                PhosphorIcon(name: "ic_phosphor_list", size: 18).padding(6)
+    private func sharedBottomBarRow(
+        snapshot: ViewSnapshot,
+        progress: CGFloat,
+        composerOpacity: Double,
+        navbarOpacity: Double,
+        isNavbarMode: Bool
+    ) -> some View {
+        let content = HStack(spacing: isNavbarMode ? 10 : 0) {
+            ZStack {
+                ComposerDock(
+                    composer: snapshot.composer,
+                    members: snapshot.members,
+                    channels: snapshot.channels,
+                    customEmojis: snapshot.customEmojis,
+                    emojiPacks: snapshot.emojiPacks,
+                    isDark: snapshot.isDark,
+                    onOpenEmojiPicker: {
+                        if showComposerEmojiDrawer {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                                showComposerEmojiDrawer = false
+                            }
+                        } else {
+                            dismissKeyboard()
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                                showComposerEmojiDrawer = true
+                            }
+                        }
+                    },
+                    isEmojiPickerOpen: showComposerEmojiDrawer,
+                    pendingEmojiInsert: pendingEmojiInsert,
+                    onConsumeEmojiInsert: { pendingEmojiInsert = nil },
+                    onKeyboardHeightChanged: { height in
+                        if height > 120 {
+                            observedKeyboardHeight = height
+                            if showComposerEmojiDrawer {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                                    showComposerEmojiDrawer = false
+                                }
+                            }
+                        }
+                    },
+                    useOwnGlassBackground: false,
+                    onEvent: bridge.dispatch
+                )
+                .opacity(composerOpacity)
+                .allowsHitTesting(progress < 0.45)
+
+                drawerTabBar(snapshot: snapshot)
+                    .opacity(navbarOpacity)
+                    .allowsHitTesting(progress >= 0.45)
             }
+            .frame(maxWidth: .infinity)
+            .colaGlassRoundedRect(
+                isDark: snapshot.isDark,
+                cornerRadius: isNavbarMode ? 28 : 25,
+                interactive: isNavbarMode
+            )
+            .colaGlassMorph(id: "bottom-main-pill", in: glassMorphNamespace)
+
+            if isNavbarMode {
+                Button {
+                    setDrawer(open: false)
+                } label: {
+                    PhosphorIcon(name: "ic_phosphor_caret_right", size: 18)
+                        .foregroundStyle(.primary)
+                        .frame(width: 48, height: 48)
+                }
+                .buttonStyle(.plain)
+                .colaGlassCapsule(isDark: snapshot.isDark)
+                .colaGlassMorph(id: "bottom-back-pill", in: glassMorphNamespace)
+                .accessibilityLabel("Back to chat")
+            }
+        }
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: isNavbarMode)
+
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 28) {
+                content
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private func drawerTabBar(snapshot: ViewSnapshot) -> some View {
+        HStack(spacing: 4) {
+            drawerTabButton(tab: .spaces, label: "Spaces") {
+                PhosphorIcon(name: "ic_phosphor_hash", size: 16)
+            }
+            drawerTabButton(tab: .profile, label: "Profile") {
+                ZStack(alignment: .bottomTrailing) {
+                    ColaAvatarView(
+                        initials: String((snapshot.auth.displayName ?? "U").prefix(1)).uppercased(),
+                        remoteUrl: snapshot.auth.avatarUrl,
+                        localPath: snapshot.auth.avatarLocalPath,
+                        size: 20,
+                        cornerRadius: 10,
+                        background: ColaTheme.accent
+                    )
+                    Circle()
+                        .fill(colaPresenceColor(for: snapshot.auth.onlineState))
+                        .frame(width: 7, height: 7)
+                }
+            }
+            drawerTabButton(tab: .settings, label: "Settings") {
+                PhosphorIcon(name: "ic_phosphor_gear_six", size: 16)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+    }
+
+    @ViewBuilder
+    private func drawerTabButton<Icon: View>(
+        tab: DrawerTab,
+        label: String,
+        @ViewBuilder icon: () -> Icon
+    ) -> some View {
+        let selected = drawerTab == tab
+        Button {
+            if hapticsEnabled && !selected {
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                drawerTab = tab
+            }
+        } label: {
+            HStack(spacing: 6) {
+                icon()
+                Text(label)
+                    .font(.cola(.caption, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? ColaTheme.accent : .primary.opacity(0.75))
+            .frame(maxWidth: .infinity)
+            .frame(height: 38)
+            .background {
+                if selected {
+                    if #available(iOS 26.0, *) {
+                        Capsule()
+                            .fill(ColaTheme.accent.opacity(0.18))
+                            .glassEffect(.regular.tint(ColaTheme.accent.opacity(0.22)).interactive(), in: .capsule)
+                            .matchedGeometryEffect(id: "drawer-active-tab", in: glassMorphNamespace)
+                    } else {
+                        Capsule()
+                            .fill(ColaTheme.accent.opacity(0.18))
+                            .matchedGeometryEffect(id: "drawer-active-tab", in: glassMorphNamespace)
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+    }
+
+    private func setDrawer(open: Bool) {
+        if open {
+            dismissKeyboard()
+            showComposerEmojiDrawer = false
+        }
+        if open != drawerOpen && hapticsEnabled {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86, blendDuration: 0)) {
+            drawerOpen = open
+            drawerDragOffset = 0
+        }
+    }
+
+    @ViewBuilder
+    private func topScrollFade(isDark: Bool) -> some View {
+        let base = ColaTheme.canvas(isDark: isDark)
+
+        ZStack {
+            // tier 1: widest reach, lightest blur tail
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black.opacity(0.78), location: 0.42),
+                            .init(color: .black.opacity(0.28), location: 0.76),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+            // tier 2: mid-range medium blur boost
+            Rectangle()
+                .fill(.thinMaterial)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0.0),
+                            .init(color: .black.opacity(0.65), location: 0.30),
+                            .init(color: .clear, location: 0.68),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+            // tier 3: heavy top-edge frosting right behind the status bar / header
+            Rectangle()
+                .fill(.regularMaterial)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.9), location: 0.0),
+                            .init(color: .black.opacity(0.4), location: 0.22),
+                            .init(color: .clear, location: 0.45),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+
+            // eased canvas tint wash so dark/light theme still blends into the chrome
+            LinearGradient(
+                stops: [
+                    .init(color: base.opacity(0.92), location: 0.0),
+                    .init(color: base.opacity(0.68), location: 0.32),
+                    .init(color: base.opacity(0.28), location: 0.65),
+                    .init(color: .clear, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(height: 116)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func floatingTopBar(snapshot: ViewSnapshot) -> some View {
+        let subtitle: String = {
+            if showChannelTopics,
+               let topic = snapshot.channels.first(where: { $0.id == snapshot.activeChannelId })?.topic,
+               !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return topic
+            }
+            return snapshot.spaceName
+        }()
+
+        HStack(spacing: 10) {
+            Button { setDrawer(open: !drawerOpen) } label: {
+                PhosphorIcon(name: "ic_phosphor_list", size: 18)
+                    .foregroundStyle(.primary)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
             Button { bridge.dispatch(.openChannelInfoSheet) } label: {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(snapshot.connectionStatus == .connected ? Color.green : Color.orange)
                         .frame(width: 8, height: 8)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("#\(snapshot.channelName)").font(.colibri(.subheadline, weight: .semibold))
-                        Text(snapshot.spaceName).font(.colibri(.caption2)).foregroundStyle(.secondary)
+                        Text("#\(snapshot.channelName)").font(.cola(.subheadline, weight: .semibold))
+                        Text(subtitle)
+                            .font(.cola(.caption2))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
             }
             .buttonStyle(.plain)
             Spacer()
-            if snapshot.auth.status == .signedIn {
-                Button { bridge.dispatch(.refreshChannel) } label: {
-                    PhosphorIcon(name: "ic_phosphor_arrows_clockwise", size: 17).padding(6)
-                }
-            }
-            Button { bridge.dispatch(.themeChanged(isDark: !snapshot.isDark)) } label: {
-                PhosphorIcon(name: snapshot.isDark ? "ic_phosphor_sun" : "ic_phosphor_moon", size: 17).padding(6)
-            }
-            Button { bridge.dispatch(.openAccountSheet) } label: {
-                ColibriAvatarView(
-                    initials: String((snapshot.auth.displayName ?? "U").prefix(1)).uppercased(),
-                    remoteUrl: snapshot.auth.avatarUrl,
-                    localPath: snapshot.auth.avatarLocalPath,
-                    size: 30,
-                    cornerRadius: 15,
-                    background: Color(red: 0.345, green: 0.396, blue: 0.949)
-                )
-            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background {
-            if #available(iOS 26.0, *) {
-                Capsule().fill(.clear).glassEffect(.regular.interactive(), in: .capsule)
-            } else {
-                Capsule().fill(.ultraThinMaterial)
-            }
-        }
+        .colaGlassCapsule(isDark: snapshot.isDark)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
@@ -296,7 +749,7 @@ private struct SheetDetailView: View {
                     authorAvatarUrl: authorAvatarUrl,
                     authorAvatarLocalPath: authorAvatarLocalPath,
                     timestamp: timestamp,
-                    bodyText: body,
+                    previewText: body,
                     reactions: reactions,
                     customEmojis: customEmojis,
                     bridgedSource: bridgedSource,
@@ -306,12 +759,12 @@ private struct SheetDetailView: View {
                     onAction: onAction
                 )
             case let .channelInfo(spaceName, channelName, topic, memberCount, connectionLabel):
-                Text("#\(channelName)").font(.colibri(.title2, weight: .bold))
+                Text("#\(channelName)").font(.cola(.title2, weight: .bold))
                 Text("\(spaceName) · \(memberCount) members")
-                    .font(.colibri(.caption))
+                    .font(.cola(.caption))
                     .foregroundStyle(.secondary)
-                Text(topic).font(.colibri(.body))
-                Text("Status: \(connectionLabel)").font(.colibri(.caption)).foregroundStyle(.tint)
+                Text(topic).font(.cola(.body))
+                Text("Status: \(connectionLabel)").font(.cola(.caption)).foregroundStyle(.tint)
                 HStack {
                     Button("Refresh") { onAction(.refreshChannel) }.buttonStyle(.bordered)
                     Button("Done") { onAction(.close) }.buttonStyle(.borderedProminent)
@@ -377,3 +830,225 @@ private struct SheetDetailView: View {
         .padding(20)
     }
 }
+
+private struct NativeImageLightboxSheet: View {
+    let target: ImageLightboxTarget
+    let onDismiss: () -> Void
+
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            AsyncImage(url: target.url) { phase in
+                switch phase {
+                case .empty:
+                    ProgressView()
+                        .tint(.white)
+                case let .success(image):
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .gesture(
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    scale = min(max(lastScale * value, 1), 5)
+                                }
+                                .onEnded { _ in
+                                    lastScale = scale
+                                    if scale <= 1.01 {
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                            scale = 1
+                                            lastScale = 1
+                                            offset = .zero
+                                            lastOffset = .zero
+                                        }
+                                    }
+                                }
+                        )
+                        .simultaneousGesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    if scale > 1.01 {
+                                        offset = CGSize(
+                                            width: lastOffset.width + value.translation.width,
+                                            height: lastOffset.height + value.translation.height
+                                        )
+                                    } else if value.translation.height > 0 {
+                                        offset = CGSize(width: 0, height: value.translation.height)
+                                    }
+                                }
+                                .onEnded { value in
+                                    if scale > 1.01 {
+                                        lastOffset = offset
+                                    } else if value.translation.height > 110 {
+                                        onDismiss()
+                                    } else {
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                            offset = .zero
+                                            lastOffset = .zero
+                                        }
+                                    }
+                                }
+                        )
+                        .onTapGesture(count: 2) {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                if scale > 1.01 {
+                                    scale = 1
+                                    lastScale = 1
+                                    offset = .zero
+                                    lastOffset = .zero
+                                } else {
+                                    scale = 2.5
+                                    lastScale = 2.5
+                                }
+                            }
+                        }
+                case .failure:
+                    VStack(spacing: 8) {
+                        Image(systemName: "photo")
+                            .font(.system(size: 32))
+                            .foregroundStyle(.white.opacity(0.6))
+                        Text("Could not load image")
+                            .font(.cola(.subheadline))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                @unknown default:
+                    EmptyView()
+                }
+            }
+            .ignoresSafeArea()
+
+            VStack {
+                HStack(spacing: 10) {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.black.opacity(0.6), in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 1))
+                    }
+                    .accessibilityLabel("Close image")
+
+                    if !target.title.isEmpty {
+                        Text(target.title)
+                            .font(.cola(.subheadline).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
+
+                    Spacer(minLength: 0)
+
+                    ShareLink(item: target.url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.black.opacity(0.6), in: Circle())
+                            .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 1))
+                    }
+                    .accessibilityLabel("Share image")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+
+                Spacer(minLength: 0)
+
+                if let alt = target.alt?.trimmingCharacters(in: .whitespacesAndNewlines), !alt.isEmpty {
+                    Text(alt)
+                        .font(.cola(.footnote))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 14)
+                }
+            }
+        }
+    }
+}
+
+private struct NativeVideoPlayerView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+
+        let controller = AVPlayerViewController()
+        let player = AVPlayer(url: url)
+        controller.player = player
+        controller.showsPlaybackControls = true
+        controller.allowsPictureInPicturePlayback = true
+        player.play()
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: ()) {
+        uiViewController.player?.pause()
+        uiViewController.player?.replaceCurrentItem(with: nil)
+    }
+}
+
+private struct NativeVideoPlayerSheet: View {
+    let target: VideoPlayerTarget
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            NativeVideoPlayerView(url: target.url)
+                .ignoresSafeArea()
+
+            HStack(spacing: 10) {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(.black.opacity(0.6), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 1))
+                }
+                .accessibilityLabel("Close video")
+
+                if !target.title.isEmpty {
+                    Text(target.title)
+                        .font(.cola(.subheadline).weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.black.opacity(0.55), in: Capsule())
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+        }
+    }
+}
+
+#if DEBUG
+#Preview("Chat — Dark") {
+    NavigationShell(bridge: ColaBridge(previewSnapshot: ColaPreviewData.snapshot(isDark: true)))
+}
+
+#Preview("Chat — Light") {
+    NavigationShell(bridge: ColaBridge(previewSnapshot: ColaPreviewData.snapshot(isDark: false)))
+}
+#endif

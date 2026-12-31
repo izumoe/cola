@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.colibri.mobile"
+    namespace = "dev.cola.mobile"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.colibri.mobile"
+        applicationId = "dev.cola.mobile"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -53,8 +53,8 @@ android {
     packaging {
         jniLibs {
             keepDebugSymbols += listOf(
-                "*/arm64-v8a/libcolibri_ffi.so",
-                "*/x86_64/libcolibri_ffi.so",
+                "*/arm64-v8a/libcola_ffi.so",
+                "*/x86_64/libcola_ffi.so",
             )
         }
     }
@@ -67,11 +67,11 @@ android {
                     "https://maven-central.storage-download.googleapis.com/maven2/",
                 )
                 test.systemProperty("robolectric.dependency.repo.id", "google-maven-central-mirror")
-                System.getProperty("colibri.screenshot.dir")?.let { dir ->
-                    test.systemProperty("colibri.screenshot.dir", dir)
+                System.getProperty("cola.screenshot.dir")?.let { dir ->
+                    test.systemProperty("cola.screenshot.dir", dir)
                 }
-                System.getProperty("colibri.screenshot.handle")?.let { handle ->
-                    test.systemProperty("colibri.screenshot.handle", handle)
+                System.getProperty("cola.screenshot.handle")?.let { handle ->
+                    test.systemProperty("cola.screenshot.handle", handle)
                 }
             }
         }

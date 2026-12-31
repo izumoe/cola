@@ -1,8 +1,10 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-func colibriPresenceColor(for onlineState: String) -> Color {
+func colaPresenceColor(for onlineState: String) -> Color {
     switch onlineState.lowercased() {
     case "online":
         return Color(red: 0x23 / 255.0, green: 0xA5 / 255.0, blue: 0x5A / 255.0)
@@ -15,23 +17,23 @@ func colibriPresenceColor(for onlineState: String) -> Color {
     }
 }
 
-func colibriColor(fromHex hex: String?) -> Color? {
+private func parseHexRGB(_ hex: String?) -> (Double, Double, Double)? {
     guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
     let clean = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
     guard clean.count == 6, let value = UInt64(clean, radix: 16) else { return nil }
     let r = Double((value >> 16) & 0xFF) / 255.0
     let g = Double((value >> 8) & 0xFF) / 255.0
     let b = Double(value & 0xFF) / 255.0
+    return (r, g, b)
+}
+
+func colaColor(fromHex hex: String?) -> Color? {
+    guard let (r, g, b) = parseHexRGB(hex) else { return nil }
     return Color(red: r, green: g, blue: b)
 }
 
 private func isLightHex(_ hex: String?) -> Bool {
-    guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-    let clean = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
-    guard clean.count == 6, let value = UInt64(clean, radix: 16) else { return false }
-    let r = Double((value >> 16) & 0xFF) / 255.0
-    let g = Double((value >> 8) & 0xFF) / 255.0
-    let b = Double(value & 0xFF) / 255.0
+    guard let (r, g, b) = parseHexRGB(hex) else { return false }
     return (0.299 * r + 0.587 * g + 0.114 * b) > 0.62
 }
 
@@ -43,14 +45,25 @@ private let presenceChoices: [(String, String)] = [
 ]
 
 private let accentSwatches: [String] = [
-    "#5865F2", "#23A55A", "#E91E63", "#F0B232", "#00A8FC", "#9B59B6", "#ED4245",
+    "#D97736", "#23A55A", "#E91E63", "#F0B232", "#38BDF8", "#9B59B6", "#ED4245",
 ]
 
 private let bannerSwatches: [String] = [
-    "#5865F2", "#1E1F22", "#2B2D31", "#0F4C81", "#1B4332", "#5A189A", "#7F1D1D",
+    "#9A3412", "#141416", "#1C1C1F", "#0F4C81", "#1B4332", "#5A189A", "#7F1D1D",
 ]
 
 private let quickReactions: [String] = ["🔥", "❤️", "👍", "😂", "🎉", "👀", "⚡"]
+
+private struct QuickReactionTile: Identifiable {
+    let id: String
+    let emoji: String
+    let customUrl: String?
+    let customLocalPath: String?
+    let reactedByMe: Bool
+    var isCustom: Bool {
+        customUrl != nil || customLocalPath != nil || (emoji.hasPrefix(":") && emoji.hasSuffix(":"))
+    }
+}
 
 struct MessageDetailSheetView: View {
     let messageId: String
@@ -59,7 +72,7 @@ struct MessageDetailSheetView: View {
     let authorAvatarUrl: String?
     let authorAvatarLocalPath: String?
     let timestamp: String
-    let bodyText: String
+    var previewText: String = ""
     let reactions: [ReactionModel]
     var customEmojis: [CustomEmojiModel] = []
     let bridgedSource: String?
@@ -68,221 +81,171 @@ struct MessageDetailSheetView: View {
     var onOpenReactionPicker: () -> Void = {}
     let onAction: (SheetAction) -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ColibriAvatarView(
-                    initials: String(authorName.prefix(2)).uppercased(),
-                    remoteUrl: authorAvatarUrl,
-                    localPath: authorAvatarLocalPath,
-                    size: 40,
-                    cornerRadius: 20,
-                    background: Color(red: 0.345, green: 0.396, blue: 0.949)
+    private var collapsedPreview: String {
+        previewText
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    private var reactionTiles: [QuickReactionTile] {
+        var tiles: [QuickReactionTile] = []
+        var seen: Set<String> = []
+
+        for rx in reactions {
+            guard seen.insert(rx.emoji).inserted else { continue }
+            let matchedCustom = customEmojis.first(where: { $0.shortcode == rx.emoji })
+            tiles.append(
+                QuickReactionTile(
+                    id: rx.emoji,
+                    emoji: rx.emoji,
+                    customUrl: rx.customEmojiUrl ?? matchedCustom?.imageUrl,
+                    customLocalPath: rx.customEmojiLocalPath ?? matchedCustom?.imageLocalPath,
+                    reactedByMe: rx.reactedByMe
                 )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(authorName).font(.colibri(.headline, weight: .semibold))
-                    HStack(spacing: 6) {
-                        Text("@\(authorHandle) · \(timestamp)")
-                            .font(.colibri(.caption))
-                            .foregroundStyle(.secondary)
-                        if edited {
-                            Text("(edited)")
-                                .font(.colibri(.caption2))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 5))
-                        }
-                    }
-                }
-                Spacer()
-                if let bridgedSource {
-                    Text(bridgedSource)
-                        .font(.colibri(.caption2))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
-                }
-            }
+            )
+        }
 
-            ScrollView {
-                Text(bodyText)
-                    .font(.colibri(.body))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 260)
+        for em in customEmojis.prefix(6) {
+            guard seen.insert(em.shortcode).inserted else { continue }
+            tiles.append(
+                QuickReactionTile(
+                    id: em.shortcode,
+                    emoji: em.shortcode,
+                    customUrl: em.imageUrl,
+                    customLocalPath: em.imageLocalPath,
+                    reactedByMe: false
+                )
+            )
+        }
 
-            let customReactions = reactions.filter {
-                $0.customEmojiUri != nil || ($0.emoji.hasPrefix(":") && $0.emoji.hasSuffix(":"))
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(customReactions) { rx in
-                        let reacted = rx.reactedByMe
-                        Button {
-                            onAction(.toggleReaction(messageId: messageId, emoji: rx.emoji))
-                        } label: {
-                            HStack(spacing: 5) {
-                                ColibriEmojiImageView(
-                                    shortcode: rx.emoji,
-                                    remoteUrl: rx.customEmojiUrl,
-                                    localPath: rx.customEmojiLocalPath,
-                                    size: 18
-                                )
-                                Text("\(rx.count)")
-                                    .font(.colibri(.subheadline, weight: reacted ? .semibold : .medium))
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule().fill(
-                                    reacted
-                                        ? Color(red: 0.345, green: 0.396, blue: 0.949).opacity(0.24)
-                                        : Color.secondary.opacity(0.14)
-                                )
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(
-                                    reacted ? Color(red: 0.345, green: 0.396, blue: 0.949) : Color.secondary.opacity(0.25),
-                                    lineWidth: reacted ? 1.5 : 0.75
-                                )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    ForEach(quickReactions, id: \.self) { emoji in
-                        let match = reactions.first(where: { $0.emoji == emoji })
-                        let reacted = match?.reactedByMe == true
-                        let label = match.map { "\(emoji) \($0.count)" } ?? emoji
-                        Button {
-                            onAction(.toggleReaction(messageId: messageId, emoji: emoji))
-                        } label: {
-                            Text(label)
-                                .font(.colibri(.subheadline, weight: reacted ? .semibold : .medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
+        for emoji in quickReactions {
+            guard seen.insert(emoji).inserted else { continue }
+            tiles.append(
+                QuickReactionTile(
+                    id: emoji,
+                    emoji: emoji,
+                    customUrl: nil,
+                    customLocalPath: nil,
+                    reactedByMe: false
+                )
+            )
+        }
+
+        return tiles
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            (
+                Text(authorName)
+                    .font(.cola(.body, weight: .bold))
+                + Text(collapsedPreview.isEmpty ? "" : " \(collapsedPreview)")
+                    .font(.cola(.body))
+                    .foregroundStyle(.secondary)
+            )
+            .lineLimit(1)
+            .truncationMode(.tail)
+
+            HStack(spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(reactionTiles) { tile in
+                            Button {
+                                onAction(.toggleReaction(messageId: messageId, emoji: tile.emoji))
+                            } label: {
+                                Group {
+                                    if tile.isCustom {
+                                        ColaEmojiImageView(
+                                            shortcode: tile.emoji,
+                                            remoteUrl: tile.customUrl,
+                                            localPath: tile.customLocalPath,
+                                            size: 28
+                                        )
+                                    } else {
+                                        Text(tile.emoji)
+                                            .font(.system(size: 26))
+                                    }
+                                }
+                                .frame(width: 50, height: 50)
                                 .background(
-                                    Capsule().fill(
-                                        reacted
-                                            ? Color(red: 0.345, green: 0.396, blue: 0.949).opacity(0.24)
-                                            : Color.secondary.opacity(0.14)
+                                    RoundedRectangle(cornerRadius: 15, style: .continuous).fill(
+                                        tile.reactedByMe
+                                            ? ColaTheme.accent.opacity(0.20)
+                                            : Color.primary.opacity(0.08)
                                     )
                                 )
                                 .overlay(
-                                    Capsule().strokeBorder(
-                                        reacted ? Color(red: 0.345, green: 0.396, blue: 0.949) : Color.secondary.opacity(0.25),
-                                        lineWidth: reacted ? 1.5 : 0.75
+                                    RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(
+                                        tile.reactedByMe ? ColaTheme.accent : Color.clear,
+                                        lineWidth: 2
                                     )
                                 )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Button(action: onOpenReactionPicker) {
-                        HStack(spacing: 4) {
-                            PhosphorIcon(name: "ic_phosphor_smiley", size: 15)
-                            PhosphorIcon(name: "ic_phosphor_plus", size: 11)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.secondary.opacity(0.14)))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if !customEmojis.isEmpty {
-                let packLabel = customEmojis.compactMap(\.packName).first(where: { !$0.isEmpty }) ?? "Bluemoji Packs"
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(packLabel)
-                            .font(.colibri(.caption2, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("More…", action: onOpenReactionPicker)
-                            .font(.colibri(.caption2, weight: .semibold))
-                            .buttonStyle(.plain)
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(customEmojis.prefix(18))) { em in
-                                let reacted = reactions.first(where: { $0.emoji == em.shortcode })?.reactedByMe == true
-                                Button {
-                                    onAction(.toggleReaction(messageId: messageId, emoji: em.shortcode))
-                                } label: {
-                                    ColibriEmojiImageView(
-                                        shortcode: em.shortcode,
-                                        remoteUrl: em.imageUrl,
-                                        localPath: em.imageLocalPath,
-                                        size: 24
-                                    )
-                                    .padding(6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(
-                                            reacted
-                                                ? Color(red: 0.345, green: 0.396, blue: 0.949).opacity(0.24)
-                                                : Color.secondary.opacity(0.14)
-                                        )
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(
-                                            reacted ? Color(red: 0.345, green: 0.396, blue: 0.949) : Color.clear,
-                                            lineWidth: 1.25
-                                        )
-                                    )
-                                }
-                                .buttonStyle(.plain)
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
+
+                Button(action: onOpenReactionPicker) {
+                    PhosphorIcon(name: "ic_phosphor_plus", size: 20)
+                        .foregroundStyle(.primary)
+                        .frame(width: 50, height: 50)
+                        .background(
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(Color.primary.opacity(0.08))
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add reaction")
             }
 
-            HStack(spacing: 10) {
-                Button("Reply") { onAction(.replyToMessage(messageId: messageId)) }
-                    .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
-                Button {
+            VStack(spacing: 0) {
+                actionRow(title: "Reply") {
+                    onAction(.replyToMessage(messageId: messageId))
+                }
+                Divider().opacity(0.35)
+                actionRow(title: "Copy text") {
                     onAction(.copyMessageText(messageId: messageId))
-                } label: {
-                    HStack(spacing: 6) {
-                        PhosphorIcon(name: "ic_phosphor_copy", size: 15)
-                        Text("Copy")
-                    }
                 }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity)
-            }
-
-            if isMine {
-                HStack(spacing: 10) {
-                    Button {
+                Divider().opacity(0.35)
+                actionRow(title: "Copy message link") {
+                    onAction(.copyMessageLink(messageId: messageId))
+                }
+                if isMine {
+                    Divider().opacity(0.35)
+                    actionRow(title: "Edit") {
                         onAction(.editMessage(messageId: messageId))
-                    } label: {
-                        HStack(spacing: 6) {
-                            PhosphorIcon(name: "ic_phosphor_pencil_simple", size: 15)
-                            Text("Edit")
-                        }
                     }
-                    .buttonStyle(.bordered)
-                    .frame(maxWidth: .infinity)
-
-                    Button(role: .destructive) {
+                    Divider().opacity(0.35)
+                    actionRow(title: "Delete", isDestructive: true) {
                         onAction(.deleteMessage(messageId: messageId))
-                    } label: {
-                        HStack(spacing: 6) {
-                            PhosphorIcon(name: "ic_phosphor_trash", size: 15)
-                            Text("Delete")
-                        }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
                 }
-            } else {
-                Button("Simulate Stream") { onAction(.simulateIncomingMessage) }
-                    .buttonStyle(.bordered)
-                    .frame(maxWidth: .infinity)
             }
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.primary.opacity(0.07))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
+    }
+
+    @ViewBuilder
+    private func actionRow(
+        title: String,
+        isDestructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.cola(.body, weight: .medium))
+                .foregroundStyle(isDestructive ? Color.red : Color.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 50)
+                .padding(.horizontal, 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -307,8 +270,8 @@ struct AccountProfileSheetView: View {
     let onEvent: (HostEvent) -> Void
 
     var body: some View {
-        let accent = colibriColor(fromHex: accentColor) ?? Color(red: 0.345, green: 0.396, blue: 0.949)
-        let banner = colibriColor(fromHex: bannerColor) ?? accent.opacity(0.85)
+        let accent = colaColor(fromHex: accentColor) ?? ColaTheme.accent
+        let banner = colaColor(fromHex: bannerColor) ?? accent.opacity(0.85)
         let statusLine = [statusEmoji.trimmingCharacters(in: .whitespaces), statusText.trimmingCharacters(in: .whitespaces)]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
@@ -322,7 +285,7 @@ struct AccountProfileSheetView: View {
                         .padding(.bottom, 28)
 
                     ZStack(alignment: .bottomTrailing) {
-                        ColibriAvatarView(
+                        ColaAvatarView(
                             initials: String(displayName.prefix(2)).uppercased(),
                             remoteUrl: avatarUrl,
                             localPath: avatarLocalPath,
@@ -334,7 +297,7 @@ struct AccountProfileSheetView: View {
                         .background(Circle().fill(Color(uiColor: .systemBackground)))
 
                         Circle()
-                            .fill(colibriPresenceColor(for: onlineState))
+                            .fill(colaPresenceColor(for: onlineState))
                             .frame(width: 14, height: 14)
                             .padding(2.5)
                             .background(Circle().fill(Color(uiColor: .systemBackground)))
@@ -344,20 +307,20 @@ struct AccountProfileSheetView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text(displayName).font(.colibri(.title2, weight: .bold))
+                        Text(displayName).font(.cola(.title2, weight: .bold))
                         if !pronouns.trimmingCharacters(in: .whitespaces).isEmpty {
                             Text(pronouns)
-                                .font(.colibri(.caption2))
+                                .font(.cola(.caption2))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
                         }
                     }
-                    Text("@\(handle)").font(.colibri(.body, weight: .medium)).foregroundStyle(accent)
+                    Text("@\(handle)").font(.cola(.body, weight: .medium)).foregroundStyle(accent)
                     if !statusLine.isEmpty {
                         Text(statusLine)
-                            .font(.colibri(.caption))
+                            .font(.cola(.caption))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
@@ -365,7 +328,7 @@ struct AccountProfileSheetView: View {
                     }
                     if !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(descriptionText)
-                            .font(.colibri(.subheadline))
+                            .font(.cola(.subheadline))
                             .padding(.top, 4)
                     }
                 }
@@ -373,13 +336,13 @@ struct AccountProfileSheetView: View {
                 HStack(spacing: 6) {
                     ForEach(presenceChoices, id: \.0) { stateKey, label in
                         let selected = onlineState.lowercased() == stateKey
-                        let color = colibriPresenceColor(for: stateKey)
+                        let color = colaPresenceColor(for: stateKey)
                         Button {
                             onEvent(.setOnlineStatus(onlineState: stateKey, statusText: statusText, statusEmoji: statusEmoji))
                         } label: {
                             HStack(spacing: 4) {
                                 Circle().fill(color).frame(width: 7, height: 7)
-                                Text(label).font(.colibri(.caption2, weight: selected ? .bold : .medium))
+                                Text(label).font(.cola(.caption2, weight: selected ? .bold : .medium))
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 7)
@@ -396,7 +359,7 @@ struct AccountProfileSheetView: View {
                     Text("PDS: \(pdsUrl)")
                     Text("AppView: \(appviewUrl)")
                 }
-                .font(.colibri(.caption))
+                .font(.cola(.caption))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -505,16 +468,16 @@ struct EditProfileSheetView: View {
     }
 
     var body: some View {
-        let accent = colibriColor(fromHex: accentColor) ?? Color(red: 0.345, green: 0.396, blue: 0.949)
-        let banner = colibriColor(fromHex: bannerColor) ?? accent.opacity(0.85)
+        let accent = colaColor(fromHex: accentColor) ?? ColaTheme.accent
+        let banner = colaColor(fromHex: bannerColor) ?? accent.opacity(0.85)
         let effectiveLocalPath = clearAvatar ? nil : (pickedAvatarPath ?? avatarLocalPath)
         let effectiveUrl = (clearAvatar || pickedAvatarPath != nil) ? nil : avatarUrl
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Edit Profile").font(.colibri(.title2, weight: .bold))
+                Text("Edit Profile").font(.cola(.title2, weight: .bold))
                 Spacer()
-                Text("@\(handle)").font(.colibri(.caption)).foregroundStyle(.secondary)
+                Text("@\(handle)").font(.cola(.caption)).foregroundStyle(.secondary)
             }
 
             ScrollView {
@@ -528,7 +491,7 @@ struct EditProfileSheetView: View {
                         HStack(alignment: .bottom) {
                             PhotosPicker(selection: $pickedAvatarItem, matching: .images) {
                                 ZStack(alignment: .bottomTrailing) {
-                                    ColibriAvatarView(
+                                    ColaAvatarView(
                                         initials: String((displayName.isEmpty ? handle : displayName).prefix(2)).uppercased(),
                                         remoteUrl: effectiveUrl,
                                         localPath: effectiveLocalPath,
@@ -542,7 +505,7 @@ struct EditProfileSheetView: View {
                                     PhosphorIcon(name: "ic_phosphor_camera", size: 12)
                                         .foregroundStyle(.white)
                                         .frame(width: 24, height: 24)
-                                        .background(Circle().fill(Color(red: 0.345, green: 0.396, blue: 0.949)))
+                                        .background(Circle().fill(ColaTheme.accent))
                                         .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 2))
                                 }
                             }
@@ -554,7 +517,7 @@ struct EditProfileSheetView: View {
                                     clearAvatar = true
                                     pickedAvatarPath = nil
                                 }
-                                .font(.colibri(.caption, weight: .semibold))
+                                .font(.cola(.caption, weight: .semibold))
                                 .disabled(isSaving)
                             }
                         }
@@ -571,21 +534,21 @@ struct EditProfileSheetView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Display Name (\(displayName.count)/64)").font(.colibri(.caption, weight: .semibold))
+                        Text("Display Name (\(displayName.count)/64)").font(.cola(.caption, weight: .semibold))
                         TextField("Display Name", text: $displayName)
                             .textFieldStyle(.roundedBorder)
                             .disabled(isSaving)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Pronouns").font(.colibri(.caption, weight: .semibold))
+                        Text("Pronouns").font(.cola(.caption, weight: .semibold))
                         TextField("they/them, she/her, he/him…", text: $pronouns)
                             .textFieldStyle(.roundedBorder)
                             .disabled(isSaving)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Bio (\(descriptionText.count)/256)").font(.colibri(.caption, weight: .semibold))
+                        Text("Bio (\(descriptionText.count)/256)").font(.cola(.caption, weight: .semibold))
                         TextField("Tell people about yourself", text: $descriptionText, axis: .vertical)
                             .lineLimit(1...3)
                             .textFieldStyle(.roundedBorder)
@@ -593,17 +556,17 @@ struct EditProfileSheetView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Presence").font(.colibri(.caption, weight: .semibold))
+                        Text("Presence").font(.cola(.caption, weight: .semibold))
                         HStack(spacing: 6) {
                             ForEach(presenceChoices, id: \.0) { stateKey, label in
                                 let selected = onlineState.lowercased() == stateKey
-                                let color = colibriPresenceColor(for: stateKey)
+                                let color = colaPresenceColor(for: stateKey)
                                 Button {
                                     onlineState = stateKey
                                 } label: {
                                     HStack(spacing: 4) {
                                         Circle().fill(color).frame(width: 7, height: 7)
-                                        Text(label).font(.colibri(.caption2, weight: selected ? .bold : .medium))
+                                        Text(label).font(.cola(.caption2, weight: selected ? .bold : .medium))
                                     }
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 7)
@@ -631,9 +594,9 @@ struct EditProfileSheetView: View {
 
                     Toggle(isOn: $syncBluesky) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Sync with Bluesky").font(.colibri(.subheadline, weight: .medium))
+                            Text("Sync with Bluesky").font(.cola(.subheadline, weight: .medium))
                             Text("Mirror display name, bio, and avatar updates.")
-                                .font(.colibri(.caption2))
+                                .font(.cola(.caption2))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -641,7 +604,7 @@ struct EditProfileSheetView: View {
 
                     if let error {
                         Text(error)
-                            .font(.colibri(.caption))
+                            .font(.cola(.caption))
                             .foregroundStyle(.red)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -688,7 +651,7 @@ struct EditProfileSheetView: View {
     @ViewBuilder
     private func swatchRow(title: String, swatches: [String], selection: Binding<String?>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.colibri(.caption, weight: .semibold))
+            Text(title).font(.cola(.caption, weight: .semibold))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     let isNone = selection.wrappedValue == nil || selection.wrappedValue?.isEmpty == true
@@ -700,7 +663,7 @@ struct EditProfileSheetView: View {
                             if isNone {
                                 PhosphorIcon(name: "ic_phosphor_check", size: 14)
                             } else {
-                                Text("–").font(.colibri(.caption))
+                                Text("–").font(.cola(.caption))
                             }
                         }
                         .frame(width: 32, height: 32)
@@ -711,7 +674,7 @@ struct EditProfileSheetView: View {
 
                     ForEach(swatches, id: \.self) { hex in
                         let selected = selection.wrappedValue?.caseInsensitiveCompare(hex) == .orderedSame
-                        let color = colibriColor(fromHex: hex) ?? .accentColor
+                        let color = colaColor(fromHex: hex) ?? .accentColor
                         Button {
                             selection.wrappedValue = hex
                         } label: {
@@ -734,17 +697,104 @@ struct EditProfileSheetView: View {
     }
 }
 
+struct StagedPickedMedia {
+    let localPath: String
+    let fileName: String
+    let mimeType: String
+}
+
+private struct PickedVideoFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cola_uploads", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension.lowercased()
+            let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try? FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}
+
+func stagePickedMedia(_ item: PhotosPickerItem) async -> StagedPickedMedia? {
+    if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }),
+       let movie = try? await item.loadTransferable(type: PickedVideoFile.self) {
+        let size = (try? movie.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size > 0, size <= 50 * 1024 * 1024 else {
+            try? FileManager.default.removeItem(at: movie.url)
+            return nil
+        }
+        let ext = movie.url.pathExtension.lowercased()
+        let mime = (ext == "mov" || ext == "qt") ? "video/quicktime" : "video/mp4"
+        return StagedPickedMedia(
+            localPath: movie.url.path,
+            fileName: movie.url.lastPathComponent,
+            mimeType: mime
+        )
+    }
+
+    guard let path = await stagePickedImage(item) else { return nil }
+    let fileUrl = URL(fileURLWithPath: path)
+    let mime = fileUrl.pathExtension.lowercased() == "gif" ? "image/gif" : "image/jpeg"
+    return StagedPickedMedia(
+        localPath: path,
+        fileName: fileUrl.lastPathComponent,
+        mimeType: mime
+    )
+}
+
+func videoThumbnailImage(forPath path: String) -> UIImage? {
+    let url = URL(fileURLWithPath: path)
+    let asset = AVURLAsset(url: url)
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 256, height: 256)
+    guard let cgImage = try? generator.copyCGImage(at: .zero, actualTime: nil) else {
+        return nil
+    }
+    return UIImage(cgImage: cgImage)
+}
+
+private func isGifData(_ data: Data) -> Bool {
+    guard data.count >= 4 else { return false }
+    let prefix = data.prefix(4)
+    return prefix.elementsEqual([0x47, 0x49, 0x46, 0x38])
+}
+
 func stagePickedImage(_ item: PhotosPickerItem) async -> String? {
     guard let data = try? await item.loadTransferable(type: Data.self),
           !data.isEmpty,
           data.count <= 8 * 1024 * 1024 else {
         return nil
     }
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("colibri_uploads", isDirectory: true)
+    let isGif = item.supportedContentTypes.contains(where: { $0.conforms(to: .gif) }) || isGifData(data)
+    let payload: Data
+    let ext: String
+    if isGif {
+        payload = data
+        ext = "gif"
+    } else {
+        guard let image = UIImage(data: data),
+              let jpeg = image.jpegData(compressionQuality: 0.88),
+              !jpeg.isEmpty,
+              jpeg.count <= 8 * 1024 * 1024 else {
+            return nil
+        }
+        payload = jpeg
+        ext = "jpg"
+    }
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cola_uploads", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let fileUrl = dir.appendingPathComponent("\(UUID().uuidString).jpg")
+    let fileUrl = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
     do {
-        try data.write(to: fileUrl, options: .atomic)
+        try payload.write(to: fileUrl, options: .atomic)
         return fileUrl.path
     } catch {
         return nil
@@ -777,7 +827,7 @@ struct EmojiPackSheetView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let spotlight = focusedEmoji {
                 HStack(spacing: 12) {
-                    ColibriEmojiImageView(
+                    ColaEmojiImageView(
                         shortcode: spotlight.shortcode,
                         remoteUrl: spotlight.imageUrl,
                         localPath: spotlight.imageLocalPath,
@@ -785,10 +835,10 @@ struct EmojiPackSheetView: View {
                     )
                     VStack(alignment: .leading, spacing: 2) {
                         Text(spotlight.shortcode)
-                            .font(.colibri(.headline, weight: .bold))
+                            .font(.cola(.headline, weight: .bold))
                             .lineLimit(1)
                         Text("From \(name.isEmpty ? "Bluemoji Pack" : name)")
-                            .font(.colibri(.caption))
+                            .font(.cola(.caption))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -805,23 +855,23 @@ struct EmojiPackSheetView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(name.isEmpty ? "Bluemoji Pack" : name)
-                        .font(.colibri(.title2, weight: .bold))
+                        .font(.cola(.title2, weight: .bold))
                         .lineLimit(1)
                     Spacer()
                     Text(isLoading ? "Loading…" : "\(emojis.count) emojis")
-                        .font(.colibri(.caption2, weight: .semibold))
+                        .font(.cola(.caption2, weight: .semibold))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .background(Capsule().fill(Color.secondary.opacity(0.18)))
                 }
                 if !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(descriptionText)
-                        .font(.colibri(.caption))
+                        .font(.cola(.caption))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
                 Text("By \(shortOwner)")
-                    .font(.colibri(.caption2))
+                    .font(.cola(.caption2))
                     .foregroundStyle(.secondary.opacity(0.85))
                     .lineLimit(1)
             }
@@ -833,7 +883,7 @@ struct EmojiPackSheetView: View {
                         .padding(.vertical, 36)
                 } else if let error, emojis.isEmpty {
                     Text(error)
-                        .font(.colibri(.caption))
+                        .font(.cola(.caption))
                         .foregroundStyle(.red)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -846,7 +896,7 @@ struct EmojiPackSheetView: View {
                                 Button {
                                     selectedEmoji = em
                                 } label: {
-                                    ColibriEmojiImageView(
+                                    ColaEmojiImageView(
                                         shortcode: em.shortcode,
                                         remoteUrl: em.imageUrl,
                                         localPath: em.imageLocalPath,
@@ -862,7 +912,7 @@ struct EmojiPackSheetView: View {
                         }
                         if emojis.count > 72 {
                             Text("+\(emojis.count - 72) more in pack")
-                                .font(.colibri(.caption2))
+                                .font(.cola(.caption2))
                                 .foregroundStyle(.secondary)
                                 .padding(.top, 4)
                         }
@@ -872,14 +922,14 @@ struct EmojiPackSheetView: View {
 
             if let sel = selectedEmoji, sel.uri != focusedEmoji?.uri {
                 HStack(spacing: 10) {
-                    ColibriEmojiImageView(
+                    ColaEmojiImageView(
                         shortcode: sel.shortcode,
                         remoteUrl: sel.imageUrl,
                         localPath: sel.imageLocalPath,
                         size: 28
                     )
                     Text(sel.shortcode)
-                        .font(.colibri(.subheadline, weight: .semibold))
+                        .font(.cola(.subheadline, weight: .semibold))
                         .lineLimit(1)
                     Spacer()
                     Button("Insert") {
@@ -896,7 +946,7 @@ struct EmojiPackSheetView: View {
 
             if let error, !emojis.isEmpty {
                 Text(error)
-                    .font(.colibri(.caption))
+                    .font(.cola(.caption))
                     .foregroundStyle(.red)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -929,3 +979,94 @@ struct EmojiPackSheetView: View {
         }
     }
 }
+
+#if DEBUG
+#Preview("Message Detail") {
+    MessageDetailSheetView(
+        messageId: "msg-1",
+        authorName: "Alice",
+        authorHandle: "alice.bsky.social",
+        authorAvatarUrl: nil,
+        authorAvatarLocalPath: nil,
+        timestamp: "09:41",
+        previewText: "records, but it's linux-only rn, and i use the ios client",
+        reactions: ColaPreviewData.reactions,
+        customEmojis: ColaPreviewData.customEmojis,
+        bridgedSource: nil,
+        isMine: true,
+        edited: true,
+        onAction: { _ in }
+    )
+    .padding(20)
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Account Profile") {
+    let auth = ColaPreviewData.authSignedIn
+    AccountProfileSheetView(
+        displayName: auth.displayName ?? "Alice",
+        handle: auth.handle ?? "alice.bsky.social",
+        did: auth.did ?? "",
+        avatarUrl: auth.avatarUrl,
+        avatarLocalPath: auth.avatarLocalPath,
+        descriptionText: auth.description,
+        pronouns: auth.pronouns,
+        accentColor: auth.accentColor,
+        bannerColor: auth.bannerColor,
+        onlineState: auth.onlineState,
+        statusText: auth.statusText,
+        statusEmoji: auth.statusEmoji,
+        canEdit: true,
+        pdsUrl: auth.pdsUrl ?? "",
+        appviewUrl: auth.appviewUrl,
+        authMethodLabel: "OAuth",
+        onAction: { _ in },
+        onEvent: { _ in }
+    )
+    .padding(20)
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Edit Profile") {
+    let auth = ColaPreviewData.authSignedIn
+    EditProfileSheetView(
+        displayName: auth.displayName ?? "Alice",
+        handle: auth.handle ?? "alice.bsky.social",
+        description: auth.description,
+        pronouns: auth.pronouns,
+        avatarUrl: auth.avatarUrl,
+        avatarLocalPath: auth.avatarLocalPath,
+        accentColor: auth.accentColor,
+        bannerColor: auth.bannerColor,
+        syncBluesky: auth.syncBluesky,
+        onlineState: auth.onlineState,
+        statusText: auth.statusText,
+        statusEmoji: auth.statusEmoji,
+        isSaving: false,
+        error: nil,
+        onEvent: { _ in },
+        onCancel: {}
+    )
+    .padding(20)
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Emoji Pack") {
+    EmojiPackSheetView(
+        packUri: "at://did:plc:demo/blue.moji.packs.pack/pack1",
+        ownerDid: "did:plc:demo",
+        name: "Cola Pack",
+        descriptionText: "Sample pack for SwiftUI previews.",
+        emojis: ColaPreviewData.customEmojis,
+        focusedEmoji: ColaPreviewData.customEmojis.first,
+        isFollowed: true,
+        isLoading: false,
+        isUpdating: false,
+        error: nil,
+        webUrl: nil,
+        onAction: { _ in }
+    )
+    .padding(20)
+    .preferredColorScheme(.dark)
+}
+#endif

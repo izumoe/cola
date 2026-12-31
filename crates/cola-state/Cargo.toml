@@ -1,0 +1,12 @@
+[package]
+name = "cola-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reactive Cola state machine publishing immutable ViewSnapshots and UiActions"
+
+[dependencies]
+cola-core.workspace = true
+cola-ui-models.workspace = true
+parking_lot.workspace = true
+async-channel.workspace = true

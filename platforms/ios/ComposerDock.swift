@@ -16,6 +16,20 @@ private enum IosAutocompleteItem: Identifiable {
     }
 }
 
+private struct ComposerCardChromeModifier: ViewModifier {
+    let isDark: Bool
+    let useOwnGlass: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if useOwnGlass {
+            content.colaGlassRoundedRect(isDark: isDark, cornerRadius: 25)
+        } else {
+            content
+        }
+    }
+}
+
 /// Native SwiftUI composer pinned above the keyboard.
 ///
 /// Mirrors Android ComposerDock parity: draft revision sync, @mention/#channel/:bluemoji: autocomplete,
@@ -27,16 +41,21 @@ struct ComposerDock: View {
     let channels: [ChannelSummaryModel]
     var customEmojis: [CustomEmojiModel] = []
     var emojiPacks: [EmojiPackModel] = []
+    var isDark: Bool = true
     var onOpenEmojiPicker: () -> Void = {}
     var isEmojiPickerOpen: Bool = false
     var pendingEmojiInsert: (UInt64, String)? = nil
     var onConsumeEmojiInsert: () -> Void = {}
+    var onKeyboardHeightChanged: (CGFloat) -> Void = { _ in }
+    var useOwnGlassBackground: Bool = true
     let onEvent: (HostEvent) -> Void
 
+    @AppStorage("cola.showFormattingToolbar") private var defaultFormattingToolbar = false
     @State private var draft: String = ""
     @State private var lastSyncedRevision: UInt64 = 0
     @State private var toolbarExpanded: Bool = false
     @State private var pickedPhoto: PhotosPickerItem?
+    @State private var attachmentThumbnails: [String: UIImage] = [:]
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -60,7 +79,7 @@ struct ComposerDock: View {
                             case let .member(m):
                                 HStack(spacing: 10) {
                                     ZStack(alignment: .bottomTrailing) {
-                                        ColibriAvatarView(
+                                        ColaAvatarView(
                                             initials: m.initials,
                                             remoteUrl: m.avatarUrl,
                                             localPath: m.avatarLocalPath,
@@ -73,12 +92,12 @@ struct ComposerDock: View {
                                             )
                                         )
                                         Circle()
-                                            .fill(colibriPresenceColor(for: m.onlineState))
+                                            .fill(colaPresenceColor(for: m.onlineState))
                                             .frame(width: 8, height: 8)
                                     }
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(m.displayName).font(.colibri(.subheadline, weight: .semibold))
-                                        Text("@\(m.handle)").font(.colibri(.caption2)).foregroundStyle(.secondary)
+                                        Text(m.displayName).font(.cola(.subheadline, weight: .semibold))
+                                        Text("@\(m.handle)").font(.cola(.caption2)).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                 }
@@ -88,10 +107,10 @@ struct ComposerDock: View {
                                 HStack(spacing: 10) {
                                     PhosphorIcon(name: "ic_phosphor_hash", size: 15).foregroundStyle(.secondary)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text("#\(c.name)").font(.colibri(.subheadline, weight: .semibold))
+                                        Text("#\(c.name)").font(.cola(.subheadline, weight: .semibold))
                                         if !c.topic.isEmpty {
                                             Text(c.topic)
-                                                .font(.colibri(.caption2))
+                                                .font(.cola(.caption2))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }
@@ -102,17 +121,17 @@ struct ComposerDock: View {
                                 .padding(.vertical, 9)
                             case let .emoji(em):
                                 HStack(spacing: 10) {
-                                    ColibriEmojiImageView(
+                                    ColaEmojiImageView(
                                         shortcode: em.shortcode,
                                         remoteUrl: em.imageUrl,
                                         localPath: em.imageLocalPath,
                                         size: 24
                                     )
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(em.shortcode).font(.colibri(.subheadline, weight: .semibold))
+                                        Text(em.shortcode).font(.cola(.subheadline, weight: .semibold))
                                         if let pack = em.packName, !pack.isEmpty {
                                             Text(pack)
-                                                .font(.colibri(.caption2))
+                                                .font(.cola(.caption2))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }
@@ -135,211 +154,25 @@ struct ComposerDock: View {
             }
 
             VStack(spacing: 6) {
-                if let editing = composer.editing {
-                    HStack(spacing: 8) {
-                        PhosphorIcon(name: "ic_phosphor_pencil_simple", size: 14)
-                            .foregroundStyle(.tint)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Editing message")
-                                .font(.colibri(.caption, weight: .semibold))
-                                .foregroundStyle(.tint)
-                            Text(editing.originalText)
-                                .font(.colibri(.caption2))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Button {
-                            onEvent(.editCleared)
-                        } label: {
-                            PhosphorIcon(name: "ic_phosphor_x", size: 15)
-                                .foregroundStyle(.secondary)
-                                .padding(4)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                } else if let reply = composer.replyTo {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Replying to \(reply.authorName)")
-                                .font(.colibri(.caption, weight: .semibold))
-                                .foregroundStyle(.tint)
-                            Text(reply.preview)
-                                .font(.colibri(.caption2))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Button {
-                            onEvent(.replyCleared)
-                        } label: {
-                            PhosphorIcon(name: "ic_phosphor_x", size: 15)
-                                .foregroundStyle(.secondary)
-                                .padding(4)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                }
-
-                if !composer.pendingAttachments.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Array(composer.pendingAttachments.enumerated()), id: \.element.id) { idx, att in
-                                ZStack(alignment: .topTrailing) {
-                                    if att.isImage, let img = UIImage(contentsOfFile: att.localPath) {
-                                        Image(uiImage: img)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 64, height: 64)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    } else {
-                                        HStack(spacing: 6) {
-                                            PhosphorIcon(name: "ic_phosphor_paperclip", size: 15)
-                                            Text(att.fileName).font(.colibri(.caption2)).lineLimit(1)
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 12)
-                                        .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
-                                    }
-
-                                    Button {
-                                        onEvent(.attachmentRemoved(index: idx))
-                                    } label: {
-                                        PhosphorIcon(name: "ic_phosphor_x", size: 10)
-                                            .foregroundStyle(.white)
-                                            .frame(width: 18, height: 18)
-                                            .background(Circle().fill(Color.black.opacity(0.75)))
-                                    }
-                                    .padding(2)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                    }
-                    .padding(.top, 6)
-                }
-
+                replyOrEditBanner
+                pendingAttachmentStrip
                 if toolbarExpanded {
-                    VStack(spacing: 6) {
-                        HStack(spacing: 6) {
-                            formatButton("ic_phosphor_text_b") { wrapDraft("**", "**") }
-                            formatButton("ic_phosphor_text_italic") { wrapDraft("*", "*") }
-                            formatButton("ic_phosphor_text_strikethrough") { wrapDraft("~~", "~~") }
-                            formatButton("ic_phosphor_code") { wrapDraft("`", "`") }
-                            formatButton("ic_phosphor_at") { appendDraft("@") }
-                            formatButton("ic_phosphor_hash") { appendDraft("#") }
-                            Spacer()
-                            Button(action: onOpenEmojiPicker) {
-                                HStack(spacing: 4) {
-                                    PhosphorIcon(name: "ic_phosphor_sparkle", size: 12)
-                                    Text(emojiPacks.isEmpty ? "Emoji Packs" : "Packs (\(emojiPacks.count))")
-                                        .font(.colibri(.caption2, weight: .semibold))
-                                }
-                                .foregroundStyle(.tint)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.14)))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if draft.count > 1500 {
-                            HStack {
-                                Spacer()
-                                Text("\(draft.count)/\(composer.maxChars)")
-                                    .font(.colibri(.caption2))
-                                    .foregroundStyle(overLimit ? .red : .secondary)
-                            }
-                        }
-                        Divider().opacity(0.35)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
+                    formattingToolbar(overLimit: overLimit)
                 }
-
-                HStack(alignment: .bottom, spacing: 4) {
-                    PhotosPicker(selection: $pickedPhoto, matching: .images) {
-                        PhosphorIcon(name: "ic_phosphor_plus", size: 17)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color.secondary.opacity(0.18)))
-                    }
-                    .disabled(!composer.enabled || isEditing)
-                    .padding(.leading, 8)
-                    .padding(.bottom, 5)
-
-                    TextField(isEditing ? "Edit message…" : composer.placeholder, text: $draft, axis: .vertical)
-                        .lineLimit(1...4)
-                        .focused($isFocused)
-                        .submitLabel(.send)
-                        .onSubmit(submit)
-                        .onChange(of: draft) { _, newValue in
-                            onEvent(.composerDraftChanged(text: newValue))
+                composerInputRow(isEditing: isEditing, overLimit: overLimit, canSend: canSend)
+            }
+            .modifier(ComposerCardChromeModifier(isDark: isDark, useOwnGlass: useOwnGlassBackground))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        if value.translation.height > 20 && value.translation.height > abs(value.translation.width) * 1.25 {
+                            isFocused = false
                         }
-                        .padding(.vertical, 9)
-                        .padding(.horizontal, 4)
-
-                    if !toolbarExpanded && draft.count > 1500 {
-                        Text("\(draft.count)/\(composer.maxChars)")
-                            .font(.colibri(.caption2))
-                            .foregroundStyle(overLimit ? .red : .secondary)
-                            .padding(.bottom, 12)
                     }
-
-                    Button {
-                        toolbarExpanded.toggle()
-                    } label: {
-                        PhosphorIcon(name: "ic_phosphor_text_b", size: 15)
-                            .foregroundStyle(toolbarExpanded ? .tint : .secondary)
-                            .frame(width: 30, height: 34)
-                    }
-                    .disabled(!composer.enabled)
-                    .padding(.bottom, 5)
-
-                    Button(action: onOpenEmojiPicker) {
-                        PhosphorIcon(name: "ic_phosphor_smiley", size: 18)
-                            .foregroundStyle(isEmojiPickerOpen ? .tint : .secondary)
-                            .frame(width: 32, height: 34)
-                            .background(
-                                Circle().fill(isEmojiPickerOpen ? Color.accentColor.opacity(0.16) : Color.clear)
-                            )
-                    }
-                    .disabled(!composer.enabled)
-                    .padding(.bottom, 5)
-
-                    Button(action: submit) {
-                        PhosphorIcon(name: isEditing ? "ic_phosphor_check" : "ic_phosphor_arrow_up", size: 17)
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(
-                                Circle().fill(
-                                    canSend
-                                        ? Color(red: 0.345, green: 0.396, blue: 0.949)
-                                        : Color.secondary.opacity(0.35)
-                                )
-                            )
-                    }
-                    .disabled(!canSend)
-                    .padding(.trailing, 8)
-                    .padding(.bottom, 5)
-                }
-            }
-            .background {
-                if #available(iOS 26.0, *) {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(.clear)
-                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
-                } else {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(.primary.opacity(0.12), lineWidth: 0.75)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            )
+            .padding(.horizontal, useOwnGlassBackground ? 12 : 0)
+            .padding(.top, useOwnGlassBackground ? 6 : 0)
+            .padding(.bottom, useOwnGlassBackground ? 8 : 0)
             .background(
                 GeometryReader { geo in
                     Color.clear
@@ -355,6 +188,7 @@ struct ComposerDock: View {
         .onAppear {
             draft = composer.draftText
             lastSyncedRevision = composer.draftRevision
+            toolbarExpanded = defaultFormattingToolbar
         }
         .onChange(of: composer.draftRevision) { _, rev in
             if rev != lastSyncedRevision {
@@ -371,11 +205,37 @@ struct ComposerDock: View {
         .onChange(of: pickedPhoto) { _, item in
             guard let item else { return }
             Task {
-                if let path = await stagePickedImage(item) {
-                    let name = URL(fileURLWithPath: path).lastPathComponent
-                    onEvent(.attachmentAdded(localPath: path, fileName: name, mimeType: "image/jpeg"))
+                if let media = await stagePickedMedia(item) {
+                    onEvent(.attachmentAdded(localPath: media.localPath, fileName: media.fileName, mimeType: media.mimeType))
                 }
                 pickedPhoto = nil
+            }
+        }
+        .task(id: composer.pendingAttachments.map(\.localPath)) {
+            let attachments = composer.pendingAttachments
+            let activePaths = Set(attachments.map(\.localPath))
+            attachmentThumbnails = attachmentThumbnails.filter { activePaths.contains($0.key) }
+
+            let missing = attachments.filter { attachmentThumbnails[$0.localPath] == nil }
+            guard !missing.isEmpty else { return }
+
+            let loaded = await Task.detached(priority: .userInitiated) { () -> [String: UIImage] in
+                var result: [String: UIImage] = [:]
+                for att in missing {
+                    if att.isImage, let img = UIImage(contentsOfFile: att.localPath) {
+                        result[att.localPath] = img
+                    } else if ["mp4", "mov", "m4v"].contains(URL(fileURLWithPath: att.fileName).pathExtension.lowercased()),
+                              let thumb = videoThumbnailImage(forPath: att.localPath) {
+                        result[att.localPath] = thumb
+                    }
+                }
+                return result
+            }.value
+
+            if !Task.isCancelled && !loaded.isEmpty {
+                for (path, image) in loaded {
+                    attachmentThumbnails[path] = image
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
@@ -383,6 +243,7 @@ struct ComposerDock: View {
                   let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double else { return }
             let screenHeight = UIScreen.main.bounds.height
             let overlap = max(0, screenHeight - frame.origin.y)
+            onKeyboardHeightChanged(overlap)
             onEvent(.keyboardInsetChanged(
                 height: Float(overlap),
                 animationDurationMs: UInt32(duration * 1000.0)
@@ -457,4 +318,274 @@ struct ComposerDock: View {
         onEvent(.composerSubmitted(text: trimmed))
         draft = ""
     }
+
+    @ViewBuilder
+    private var replyOrEditBanner: some View {
+        if let editing = composer.editing {
+            HStack(spacing: 8) {
+                PhosphorIcon(name: "ic_phosphor_pencil_simple", size: 14)
+                    .foregroundStyle(ColaTheme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Editing message")
+                        .font(.cola(.caption, weight: .semibold))
+                        .foregroundStyle(ColaTheme.accent)
+                    Text(editing.originalText)
+                        .font(.cola(.caption2))
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    onEvent(.editCleared)
+                } label: {
+                    PhosphorIcon(name: "ic_phosphor_x", size: 15)
+                        .foregroundStyle(Color.secondary)
+                        .padding(4)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+        } else if let reply = composer.replyTo {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Replying to \(reply.authorName)")
+                        .font(.cola(.caption, weight: .semibold))
+                        .foregroundStyle(ColaTheme.accent)
+                    Text(reply.preview)
+                        .font(.cola(.caption2))
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    onEvent(.replyCleared)
+                } label: {
+                    PhosphorIcon(name: "ic_phosphor_x", size: 15)
+                        .foregroundStyle(Color.secondary)
+                        .padding(4)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+        }
+    }
+
+    @ViewBuilder
+    private var pendingAttachmentStrip: some View {
+        if !composer.pendingAttachments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(composer.pendingAttachments.enumerated()), id: \.element.id) { idx, att in
+                        ZStack(alignment: .topTrailing) {
+                            if att.isImage {
+                                if let img = attachmentThumbnails[att.localPath] {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 64, height: 64)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                } else {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color.secondary.opacity(0.24))
+                                        .frame(width: 64, height: 64)
+                                }
+                            } else if ["mp4", "mov", "m4v"].contains(URL(fileURLWithPath: att.fileName).pathExtension.lowercased()) {
+                                ZStack {
+                                    if let thumb = attachmentThumbnails[att.localPath] {
+                                        Image(uiImage: thumb)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 64, height: 64)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(Color.secondary.opacity(0.24))
+                                            .frame(width: 64, height: 64)
+                                    }
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(7)
+                                        .background(Circle().fill(Color.black.opacity(0.55)))
+                                }
+                            } else {
+                                HStack(spacing: 6) {
+                                    PhosphorIcon(name: "ic_phosphor_paperclip", size: 15)
+                                    Text(att.fileName).font(.cola(.caption2)).lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 12)
+                                .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
+                            }
+
+                            Button {
+                                deleteStagedUploadIfOwned(at: att.localPath)
+                                attachmentThumbnails.removeValue(forKey: att.localPath)
+                                onEvent(.attachmentRemoved(index: idx))
+                            } label: {
+                                PhosphorIcon(name: "ic_phosphor_x", size: 10)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 18, height: 18)
+                                    .background(Circle().fill(Color.black.opacity(0.75)))
+                            }
+                            .padding(2)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    private func deleteStagedUploadIfOwned(at path: String) {
+        let uploadsDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cola_uploads", isDirectory: true)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        let fileUrl = URL(fileURLWithPath: path)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
+        let prefix = uploadsDir.path.hasSuffix("/") ? uploadsDir.path : uploadsDir.path + "/"
+        guard fileUrl.path.hasPrefix(prefix) else { return }
+        try? FileManager.default.removeItem(at: fileUrl)
+    }
+
+    private func formattingToolbar(overLimit: Bool) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                formatButton("ic_phosphor_text_b") { wrapDraft("**", "**") }
+                formatButton("ic_phosphor_text_italic") { wrapDraft("*", "*") }
+                formatButton("ic_phosphor_text_strikethrough") { wrapDraft("~~", "~~") }
+                formatButton("ic_phosphor_code") { wrapDraft("`", "`") }
+                formatButton("ic_phosphor_at") { appendDraft("@") }
+                formatButton("ic_phosphor_hash") { appendDraft("#") }
+                Spacer()
+                Button(action: onOpenEmojiPicker) {
+                    HStack(spacing: 4) {
+                        PhosphorIcon(name: "ic_phosphor_sparkle", size: 12)
+                        Text(emojiPacks.isEmpty ? "Emoji Packs" : "Packs (\(emojiPacks.count))")
+                            .font(.cola(.caption2, weight: .semibold))
+                    }
+                    .foregroundStyle(ColaTheme.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(ColaTheme.accent.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+            }
+            if draft.count > 1500 {
+                HStack {
+                    Spacer()
+                    Text("\(draft.count)/\(composer.maxChars)")
+                        .font(.cola(.caption2))
+                        .foregroundStyle(overLimit ? .red : .secondary)
+                }
+            }
+            Divider().opacity(0.35)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+    }
+
+    private func composerInputRow(isEditing: Bool, overLimit: Bool, canSend: Bool) -> some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            PhotosPicker(selection: $pickedPhoto, matching: .any(of: [.images, .videos])) {
+                PhosphorIcon(name: "ic_phosphor_plus", size: 18)
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.secondary.opacity(0.20)))
+            }
+            .disabled(!composer.enabled || isEditing)
+
+            TextField(isEditing ? "Edit message…" : composer.placeholder, text: $draft, axis: .vertical)
+                .id("cola-composer-textfield")
+                .font(.cola(.body))
+                .lineLimit(1...5)
+                .focused($isFocused)
+                .submitLabel(.send)
+                .onSubmit(submit)
+                .onChange(of: draft) { _, newValue in
+                    onEvent(.composerDraftChanged(text: newValue))
+                }
+                .frame(minHeight: 38)
+                .padding(.horizontal, 4)
+
+            if !toolbarExpanded && draft.count > 1500 {
+                Text("\(draft.count)/\(composer.maxChars)")
+                    .font(.cola(.caption2))
+                    .foregroundStyle(overLimit ? .red : .secondary)
+                    .frame(height: 38)
+            }
+
+            Button {
+                toolbarExpanded.toggle()
+            } label: {
+                PhosphorIcon(name: "ic_phosphor_text_b", size: 16)
+                    .foregroundStyle(toolbarExpanded ? ColaTheme.accent : Color.secondary)
+                    .frame(width: 36, height: 38)
+            }
+            .disabled(!composer.enabled)
+
+            Button(action: onOpenEmojiPicker) {
+                PhosphorIcon(name: "ic_phosphor_smiley", size: 20)
+                    .foregroundStyle(isEmojiPickerOpen ? ColaTheme.accent : Color.secondary)
+                    .frame(width: 36, height: 38)
+                    .background(
+                        Circle().fill(isEmojiPickerOpen ? ColaTheme.accent.opacity(0.16) : Color.clear)
+                    )
+            }
+            .disabled(!composer.enabled)
+
+            Button(action: submit) {
+                PhosphorIcon(name: isEditing ? "ic_phosphor_check" : "ic_phosphor_arrow_up", size: 18)
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(
+                        Circle().fill(
+                            canSend
+                                ? ColaTheme.accent
+                                : Color.secondary.opacity(0.32)
+                        )
+                    )
+            }
+            .disabled(!canSend)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+    }
 }
+
+#if DEBUG
+#Preview("Composer — Default") {
+    ZStack(alignment: .bottom) {
+        ColaTheme.canvas(isDark: true).ignoresSafeArea()
+        ComposerDock(
+            composer: ColaPreviewData.composerDefault,
+            members: ColaPreviewData.members,
+            channels: ColaPreviewData.channels,
+            customEmojis: ColaPreviewData.customEmojis,
+            emojiPacks: ColaPreviewData.emojiPacks,
+            isDark: true,
+            onEvent: { _ in }
+        )
+    }
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Composer — Replying") {
+    ZStack(alignment: .bottom) {
+        ColaTheme.canvas(isDark: true).ignoresSafeArea()
+        ComposerDock(
+            composer: ColaPreviewData.composerReplying,
+            members: ColaPreviewData.members,
+            channels: ColaPreviewData.channels,
+            customEmojis: ColaPreviewData.customEmojis,
+            emojiPacks: ColaPreviewData.emojiPacks,
+            isDark: true,
+            onEvent: { _ in }
+        )
+    }
+    .preferredColorScheme(.dark)
+}
+#endif

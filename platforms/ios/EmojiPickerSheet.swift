@@ -235,7 +235,7 @@ struct EmojiPickerSheetView: View {
             PhosphorIcon(name: "ic_phosphor_magnifying_glass", size: 16)
                 .foregroundStyle(.secondary)
             TextField("Search emojis & packs…", text: $query)
-                .font(.colibri(.subheadline))
+                .font(.cola(.subheadline))
                 .autocorrectionDisabled()
             if !query.isEmpty {
                 Button { query = "" } label: {
@@ -262,7 +262,7 @@ struct EmojiPickerSheetView: View {
                 Button { selectedSectionId = nil } label: {
                     HStack(spacing: 4) {
                         PhosphorIcon(name: "ic_phosphor_sparkle", size: 14)
-                        Text("All").font(.colibri(.caption2, weight: .semibold))
+                        Text("All").font(.cola(.caption2, weight: .semibold))
                     }
                     .padding(.horizontal, 10)
                     .frame(height: 36)
@@ -277,7 +277,7 @@ struct EmojiPickerSheetView: View {
                     Button {
                         selectedSectionId = selected ? nil : pack.id
                     } label: {
-                        ColibriEmojiImageView(
+                        ColaEmojiImageView(
                             shortcode: cover?.shortcode ?? String(pack.name.prefix(2)),
                             remoteUrl: pack.iconUrl ?? cover?.imageUrl,
                             localPath: pack.iconLocalPath ?? cover?.imageLocalPath,
@@ -304,7 +304,7 @@ struct EmojiPickerSheetView: View {
                         Group {
                             if cat.id == "unicode:recent" {
                                 PhosphorIcon(name: "ic_phosphor_clock", size: 18)
-                                    .foregroundStyle(selected ? .tint : .secondary)
+                                    .foregroundStyle(selected ? ColaTheme.accent : Color.secondary)
                             } else {
                                 Text(cat.iconGlyph).font(.system(size: 18))
                             }
@@ -326,7 +326,7 @@ struct EmojiPickerSheetView: View {
                 }
             } else {
                 HStack {
-                    Text(title).font(.colibri(.headline, weight: .bold))
+                    Text(title).font(.cola(.headline, weight: .bold))
                     Spacer()
                     closeButton
                 }
@@ -339,7 +339,7 @@ struct EmojiPickerSheetView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if filteredPacks.isEmpty && filteredUnicode.isEmpty {
                         Text("No emojis matched \"\(query)\"")
-                            .font(.colibri(.subheadline))
+                            .font(.cola(.subheadline))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
@@ -363,18 +363,18 @@ struct EmojiPickerSheetView: View {
                                     else { collapsedIds.insert(pack.id) }
                                 } label: {
                                     HStack(spacing: 6) {
-                                        ColibriEmojiImageView(
+                                        ColaEmojiImageView(
                                             shortcode: cover?.shortcode ?? String(pack.name.prefix(2)),
                                             remoteUrl: pack.iconUrl ?? cover?.imageUrl,
                                             localPath: pack.iconLocalPath ?? cover?.imageLocalPath,
                                             size: 20
                                         )
                                         Text(pack.name)
-                                            .font(.colibri(.subheadline, weight: .bold))
+                                            .font(.cola(.subheadline, weight: .bold))
                                             .lineLimit(1)
                                         Spacer()
                                         Text("\(pack.emojis.count)")
-                                            .font(.colibri(.caption2))
+                                            .font(.cola(.caption2))
                                             .foregroundStyle(.secondary)
                                     }
                                 }
@@ -385,7 +385,7 @@ struct EmojiPickerSheetView: View {
                                         if canInspect { onInspectPack(pack) }
                                     } label: {
                                         Text(badgeLabel)
-                                            .font(.colibri(size: 10, weight: .semibold))
+                                            .font(.cola(size: 10, weight: .semibold))
                                             .foregroundStyle((pack.isFollowed || pack.kind == .space) ? Color.accentColor : Color.primary)
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 3)
@@ -408,7 +408,7 @@ struct EmojiPickerSheetView: View {
                                         Button {
                                             onPickCustomEmoji(em)
                                         } label: {
-                                            ColibriEmojiImageView(
+                                            ColaEmojiImageView(
                                                 shortcode: em.shortcode,
                                                 remoteUrl: em.imageUrl,
                                                 localPath: em.imageLocalPath,
@@ -434,7 +434,7 @@ struct EmojiPickerSheetView: View {
                             } label: {
                                 HStack {
                                     Text(cat.title)
-                                        .font(.colibri(.subheadline, weight: .bold))
+                                        .font(.cola(.subheadline, weight: .bold))
                                     Spacer()
                                     PhosphorIcon(
                                         name: isCollapsed ? "ic_phosphor_caret_right" : "ic_phosphor_caret_down",
@@ -475,3 +475,38 @@ struct EmojiPickerSheetView: View {
         .padding(.bottom, 8)
     }
 }
+
+#if DEBUG
+#Preview("Emoji Picker — Docked") {
+    VStack {
+        Spacer()
+        EmojiPickerSheetView(
+            emojiPacks: ColaPreviewData.emojiPacks,
+            customEmojis: ColaPreviewData.customEmojis,
+            isDocked: true,
+            onPickUnicode: { _ in },
+            onPickCustomEmoji: { _ in },
+            onInspectPack: { _ in },
+            onDismiss: {}
+        )
+        .frame(height: 360)
+        .background(.ultraThinMaterial)
+    }
+    .background(ColaTheme.canvas(isDark: true))
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Emoji Picker — Modal") {
+    EmojiPickerSheetView(
+        emojiPacks: ColaPreviewData.emojiPacks,
+        customEmojis: ColaPreviewData.customEmojis,
+        title: "Add Reaction",
+        isDocked: false,
+        onPickUnicode: { _ in },
+        onPickCustomEmoji: { _ in },
+        onInspectPack: { _ in },
+        onDismiss: {}
+    )
+    .preferredColorScheme(.dark)
+}
+#endif

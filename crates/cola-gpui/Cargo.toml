@@ -1,0 +1,26 @@
+[package]
+name = "cola-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded stock-GPUI feed canvas driven by ColaStore snapshots"
+
+[dependencies]
+gpui.workspace = true
+cola-core.workspace = true
+cola-state.workspace = true
+cola-ui-models.workspace = true
+async-channel.workspace = true
+log.workspace = true
+unicode-segmentation = "1"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+swash = "0.2"
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+parking_lot.workspace = true
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+gpui_renderer_wgpu = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+serde_json.workspace = true

@@ -574,7 +574,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "colibri-core"
+name = "cola-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -593,33 +593,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "colibri-ffi"
+name = "cola-ffi"
 version = "0.1.0"
 dependencies = [
  "android_logger",
- "colibri-core",
- "colibri-gpui",
- "colibri-state",
- "colibri-ui-models",
+ "cola-core",
+ "cola-gpui",
+ "cola-state",
+ "cola-ui-models",
  "gpui",
  "gpui-mobile",
  "jni 0.22.5",
  "log",
  "ndk",
- "objc2",
  "parking_lot",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "colibri-gpui"
+name = "cola-gpui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "colibri-core",
- "colibri-state",
- "colibri-ui-models",
+ "cola-core",
+ "cola-state",
+ "cola-ui-models",
  "gpui",
  "gpui_renderer_wgpu",
  "image",
@@ -632,17 +631,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "colibri-state"
+name = "cola-state"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "colibri-core",
- "colibri-ui-models",
+ "cola-core",
+ "cola-ui-models",
  "parking_lot",
 ]
 
 [[package]]
-name = "colibri-ui-models"
+name = "cola-ui-models"
 version = "0.1.0"
 dependencies = [
  "serde",

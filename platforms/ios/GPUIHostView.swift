@@ -13,13 +13,14 @@ struct GPUIHostView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: GPUIContainerViewController, context: Context) {}
 }
 
-final class GPUIContainerViewController: UIViewController {
+final class GPUIContainerViewController: UIViewController, UIGestureRecognizerDelegate {
     private let gpuiWindow: UnsafeMutableRawPointer
     private let gpuiController: UIViewController
     private var displayLink: CADisplayLink?
+    private var didDismissKeyboardInPan = false
 
     init() {
-        colibri_ios_start_embedded()
+        cola_ios_start_embedded()
         guard let window = gpui_ios_get_window(),
               let controllerPtr = gpui_ios_view_controller(window) else {
             fatalError("Could not initialize embedded GPUI Metal window")
@@ -40,12 +41,23 @@ final class GPUIContainerViewController: UIViewController {
         view.addSubview(gpuiController.view)
         gpuiController.didMove(toParent: self)
 
-        let rawSelf = Unmanaged.passUnretained(self).toOpaque()
-        gpui_ios_set_frame_waker(gpuiWindow, { ctx in
-            guard let ctx else { return }
-            let controller = Unmanaged<GPUIContainerViewController>.fromOpaque(ctx).takeUnretainedValue()
-            controller.resumeDisplayLink()
-        }, rawSelf)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleFeedPan(_:)))
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.delaysTouchesEnded = false
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(
+            self,
+            name: .NSProcessInfoPowerStateDidChange,
+            object: nil
+        )
+        gpui_ios_set_frame_waker(gpuiWindow, nil, nil)
+        displayLink?.invalidate()
+        displayLink = nil
     }
 
     override func viewDidLayoutSubviews() {
@@ -63,21 +75,59 @@ final class GPUIContainerViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         let link = CADisplayLink(target: self, selector: #selector(renderFrame))
-        let maxFPS = Float(view.window?.windowScene?.screen.maximumFramesPerSecond ?? 120)
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: maxFPS, preferred: maxFPS)
-        link.add(to: .main, forMode: .common)
         displayLink = link
+        applyPreferredFrameRate()
+        link.add(to: .main, forMode: .common)
+
+        let rawSelf = Unmanaged.passUnretained(self).toOpaque()
+        gpui_ios_set_frame_waker(gpuiWindow, { ctx in
+            guard let ctx else { return }
+            let controller = Unmanaged<GPUIContainerViewController>.fromOpaque(ctx).takeUnretainedValue()
+            controller.resumeDisplayLink()
+        }, rawSelf)
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePowerStateChange),
+            name: .NSProcessInfoPowerStateDidChange,
+            object: nil
+        )
     }
 
     override func viewWillDisappear(_ animated: Bool) {
+        NotificationCenter.default.removeObserver(
+            self,
+            name: .NSProcessInfoPowerStateDidChange,
+            object: nil
+        )
         gpui_ios_set_frame_waker(gpuiWindow, nil, nil)
         displayLink?.invalidate()
         displayLink = nil
         super.viewWillDisappear(animated)
     }
 
+    @objc private func handlePowerStateChange() {
+        applyPreferredFrameRate()
+    }
+
+    private func applyPreferredFrameRate() {
+        guard let link = displayLink else { return }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        } else {
+            let maxFPS = Float(view.window?.windowScene?.screen.maximumFramesPerSecond ?? 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: maxFPS, preferred: maxFPS)
+        }
+    }
+
     fileprivate func resumeDisplayLink() {
-        displayLink?.isPaused = false
+        if Thread.isMainThread {
+            displayLink?.isPaused = false
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.displayLink?.isPaused = false
+            }
+        }
     }
 
     @objc private func renderFrame() {
@@ -85,5 +135,44 @@ final class GPUIContainerViewController: UIViewController {
         if !wantsMore {
             displayLink?.isPaused = true
         }
+    }
+
+    @objc private func handleFeedPan(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            didDismissKeyboardInPan = false
+        case .changed:
+            guard !didDismissKeyboardInPan else { return }
+            let t = pan.translation(in: view)
+            let v = pan.velocity(in: view)
+            if (t.y > 24 || (t.y > 10 && v.y > 220)) && t.y > abs(t.x) * 1.25 {
+                didDismissKeyboardInPan = true
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder),
+                    to: nil,
+                    from: nil,
+                    for: nil
+                )
+            }
+        case .ended, .cancelled, .failed:
+            didDismissKeyboardInPan = false
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let v = pan.velocity(in: view)
+            return v.y > 0 && v.y > abs(v.x) * 1.1
+        }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        otherGestureRecognizer.view?.isDescendant(of: view) == true
     }
 }
