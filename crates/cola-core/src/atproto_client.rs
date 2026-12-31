@@ -8,10 +8,10 @@ use crate::identity::{
 };
 use crate::media::{detect_media_format, read_image_dimensions};
 use crate::models::{
-    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, Channel, ChannelKind,
-    CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile, Message,
-    MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space, StatusUpdateInput,
-    TextFacet, ThreadAnchor, ThreadSummary,
+    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, BridgedReactor, Channel,
+    ChannelKind, CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile,
+    Message, MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space,
+    StatusUpdateInput, TextFacet, ThreadAnchor, ThreadSummary, UnreadStatus,
 };
 use crate::oauth::refresh_oauth_session;
 use crate::richtext::{
@@ -122,6 +122,18 @@ pub struct ColibriClient {
 #[derive(Debug, Clone)]
 pub struct MessagePage {
     pub messages: Vec<Message>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MemberPage {
+    pub members: Vec<MemberProfile>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThreadPage {
+    pub threads: Vec<ThreadSummary>,
     pub cursor: Option<String>,
 }
 
@@ -347,6 +359,92 @@ impl ColibriClient {
         })
     }
 
+    /// Fetch another user's profile from Colibri (`social.colibri.beta.actor.getProfile`),
+    /// falling back to public Bluesky `app.bsky.actor.getProfile`, without mutating the active session.
+    pub fn get_actor_profile(&self, actor_did: &str) -> Result<ActorProfileSummary, AtprotoError> {
+        let appview_did = self.appview_did()?;
+        if let Ok(raw) = self.xrpc_get(
+            "social.colibri.beta.actor.getProfile",
+            &[("actor", actor_did)],
+            Some(&appview_did),
+        ) {
+            #[derive(Deserialize)]
+            struct Wrap {
+                profile: RawProfile,
+            }
+            if let Ok(w) = serde_json::from_str::<Wrap>(&raw) {
+                let avatar_url = w.profile.avatar.filter(|s| !s.trim().is_empty());
+                let accent_color = w
+                    .profile
+                    .theme
+                    .as_ref()
+                    .and_then(|t| t.accent_color.clone())
+                    .filter(|s| !s.trim().is_empty());
+                let banner_color = w
+                    .profile
+                    .theme
+                    .as_ref()
+                    .and_then(|t| t.banner_color.clone())
+                    .filter(|s| !s.trim().is_empty());
+                let (online_state, status_text, status_emoji) = extract_presence(&w.profile.presence);
+                return Ok(ActorProfileSummary {
+                    did: w.profile.did,
+                    handle: w.profile.handle,
+                    display_name: w.profile.display_name,
+                    avatar_url,
+                    description: w.profile.description,
+                    pronouns: w.profile.pronouns,
+                    accent_color,
+                    banner_color,
+                    sync_bluesky: w.profile.sync_bluesky,
+                    online_state,
+                    status_text,
+                    status_emoji,
+                });
+            }
+        }
+
+        let url = format!(
+            "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor={}",
+            crate::identity::urlencoded_component(actor_did)
+        );
+        let resp = self.http.get(&url).send()?;
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            let body = resp.text().unwrap_or_default();
+            return Err(parse_xrpc_error(status, &body));
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BskyProfile {
+            did: String,
+            handle: String,
+            display_name: Option<String>,
+            avatar: Option<String>,
+            #[serde(default)]
+            description: Option<String>,
+        }
+        let p = resp.json::<BskyProfile>()?;
+        let display_name = p
+            .display_name
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| p.handle.clone());
+        Ok(ActorProfileSummary {
+            did: p.did,
+            handle: p.handle,
+            display_name,
+            avatar_url: p.avatar.filter(|s| !s.trim().is_empty()),
+            description: p.description.unwrap_or_default(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "offline".to_string(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+        })
+    }
+
     pub fn list_communities(&self) -> Result<Vec<Space>, AtprotoError> {
         let appview_did = self.appview_did()?;
         let raw = self.xrpc_get(
@@ -539,6 +637,46 @@ impl ColibriClient {
         } else {
             Ok(JoinCommunityOutcome::Joined)
         }
+    }
+
+    pub fn leave_community(&self, community_did: &str) -> Result<(), AtprotoError> {
+        let proxy = self.appview_did()?;
+        let body = json!({
+            "community": community_did.trim(),
+        });
+        let _ = self.xrpc_post("social.colibri.beta.community.leave", &body, Some(&proxy))?;
+        Ok(())
+    }
+
+    pub fn create_invitation(&self, community_did: &str) -> Result<String, AtprotoError> {
+        let proxy = self.appview_did()?;
+        let body = json!({
+            "community": community_did.trim(),
+        });
+        let raw = self.xrpc_post(
+            "social.colibri.beta.community.createInvitation",
+            &body,
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Resp {
+            invitation: RawInvitation,
+        }
+        #[derive(Deserialize)]
+        struct RawInvitation {
+            #[serde(default)]
+            code: String,
+        }
+        let resp: Resp = serde_json::from_str(&raw)?;
+        let code = resp.invitation.code.trim();
+        if code.is_empty() {
+            return Err(AtprotoError::Xrpc {
+                status: 502,
+                error: "InvalidResponse".to_string(),
+                message: "createInvitation returned empty invitation code".to_string(),
+            });
+        }
+        Ok(code.to_string())
     }
 
     pub fn list_channels(
@@ -829,6 +967,74 @@ impl ColibriClient {
         })
     }
 
+    /// Fetch per-channel unread statuses (`social.colibri.beta.channel.listUnreadStatus`).
+    pub fn list_unread_status(
+        &self,
+        community_did: Option<&str>,
+        managing_app: &str,
+    ) -> Result<Vec<UnreadStatus>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut params: Vec<(&str, &str)> = vec![("limit", "100")];
+        if let Some(c) = community_did.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("community", c));
+        }
+        let raw = self.xrpc_get(
+            "social.colibri.beta.channel.listUnreadStatus",
+            &params,
+            Some(&proxy),
+        )?;
+        Ok(parse_unread_statuses_response(&raw)?)
+    }
+
+    /// Push read cursors for a community (`social.colibri.beta.channel.putReadCursors`).
+    pub fn put_read_cursors(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        cursors: &[(&str, &str)],
+    ) -> Result<Vec<UnreadStatus>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let cursor_values: Vec<Value> = cursors
+            .iter()
+            .filter_map(|(channel, cursor)| {
+                let c_trim = cursor.trim();
+                if c_trim.is_empty() {
+                    return None;
+                }
+                let rkey = channel
+                    .rsplit_once('#')
+                    .map(|(_, k)| k)
+                    .or_else(|| channel.rsplit_once('/').map(|(_, k)| k))
+                    .unwrap_or(channel);
+                if rkey.is_empty() {
+                    return None;
+                }
+                Some(json!({ "channel": rkey, "cursor": c_trim }))
+            })
+            .collect();
+        if cursor_values.is_empty() {
+            return Ok(Vec::new());
+        }
+        let body = json!({
+            "community": community_did,
+            "cursors": cursor_values,
+        });
+        let raw = self.xrpc_post(
+            "social.colibri.beta.channel.putReadCursors",
+            &body,
+            Some(&proxy),
+        )?;
+        Ok(parse_unread_statuses_response(&raw)?)
+    }
+
     pub fn list_threads(
         &self,
         community_did: &str,
@@ -836,6 +1042,18 @@ impl ColibriClient {
         channel_space: Option<&str>,
         limit: u32,
     ) -> Result<Vec<ThreadSummary>, AtprotoError> {
+        self.list_threads_page(community_did, managing_app, channel_space, limit, None)
+            .map(|p| p.threads)
+    }
+
+    pub fn list_threads_page(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        channel_space: Option<&str>,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<ThreadPage, AtprotoError> {
         let proxy = if managing_app.is_empty() {
             self.appview_did()?
         } else {
@@ -847,6 +1065,9 @@ impl ColibriClient {
         if let Some(ch) = channel_space.map(str::trim).filter(|c| !c.is_empty()) {
             params.push(("channel", ch));
         }
+        if let Some(c) = cursor.map(str::trim).filter(|c| !c.is_empty()) {
+            params.push(("cursor", c));
+        }
         let raw = self.xrpc_get(
             "social.colibri.beta.thread.listThreads",
             &params,
@@ -856,9 +1077,14 @@ impl ColibriClient {
         struct Resp {
             #[serde(default)]
             threads: Vec<RawThreadView>,
+            #[serde(default)]
+            cursor: Option<String>,
         }
         let resp: Resp = serde_json::from_str(&raw)?;
-        Ok(resp.threads.into_iter().map(map_raw_thread).collect())
+        Ok(ThreadPage {
+            threads: resp.threads.into_iter().map(map_raw_thread).collect(),
+            cursor: resp.cursor.filter(|c| !c.trim().is_empty()),
+        })
     }
 
     pub fn get_thread(
@@ -926,6 +1152,95 @@ impl ColibriClient {
         Ok(map_raw_thread(resp.thread))
     }
 
+    /// Mark the current user as following a thread (`social.colibri.beta.thread.follow` at key `self`).
+    pub fn follow_thread(
+        &self,
+        thread_space: &str,
+        managing_app: &str,
+    ) -> Result<(), AtprotoError> {
+        let record = json!({
+            "$type": "social.colibri.beta.thread.follow",
+            "createdAt": utc_now_iso(),
+        });
+        self.space_write(
+            SpaceWriteOp::Update,
+            thread_space,
+            managing_app,
+            "social.colibri.beta.thread.follow",
+            "self",
+            Some(record),
+        )
+    }
+
+    /// Remove the current user's follow record (`social.colibri.beta.thread.follow` at key `self`).
+    pub fn unfollow_thread(
+        &self,
+        thread_space: &str,
+        managing_app: &str,
+    ) -> Result<(), AtprotoError> {
+        self.space_write(
+            SpaceWriteOp::Delete,
+            thread_space,
+            managing_app,
+            "social.colibri.beta.thread.follow",
+            "self",
+            None,
+        )
+    }
+
+    /// Rename, close/reopen, or lock/unlock a thread (`social.colibri.beta.thread.update`).
+    pub fn update_thread(
+        &self,
+        thread_space: &str,
+        managing_app: &str,
+        name: Option<&str>,
+        closed: Option<bool>,
+        locked: Option<bool>,
+    ) -> Result<ThreadSummary, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut body = json!({ "thread": thread_space });
+        if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            body["name"] = Value::String(n.to_string());
+        }
+        if let Some(c) = closed {
+            body["closed"] = Value::Bool(c);
+        }
+        if let Some(l) = locked {
+            body["locked"] = Value::Bool(l);
+        }
+        let raw = self.xrpc_post(
+            "social.colibri.beta.thread.update",
+            &body,
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Resp {
+            thread: RawThreadView,
+        }
+        let resp: Resp = serde_json::from_str(&raw)?;
+        Ok(map_raw_thread(resp.thread))
+    }
+
+    /// Delete a thread (`social.colibri.beta.thread.delete`).
+    pub fn delete_thread(
+        &self,
+        thread_space: &str,
+        managing_app: &str,
+    ) -> Result<(), AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let body = json!({ "thread": thread_space });
+        self.xrpc_post("social.colibri.beta.thread.delete", &body, Some(&proxy))?;
+        Ok(())
+    }
+
     pub fn get_polyfill_status(&self) -> Result<String, AtprotoError> {
         let appview_did = self.appview_did()?;
         let raw = self.xrpc_get(
@@ -961,15 +1276,31 @@ impl ColibriClient {
         managing_app: &str,
         limit: u32,
     ) -> Result<Vec<MemberProfile>, AtprotoError> {
+        self.list_members_page(community_did, managing_app, limit, None)
+            .map(|p| p.members)
+    }
+
+    pub fn list_members_page(
+        &self,
+        community_did: &str,
+        managing_app: &str,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<MemberPage, AtprotoError> {
         let proxy = if managing_app.is_empty() {
             self.appview_did()?
         } else {
             managing_app.to_string()
         };
         let limit_str = limit.clamp(1, 100).to_string();
+        let mut params: Vec<(&str, &str)> =
+            vec![("community", community_did), ("limit", &limit_str)];
+        if let Some(c) = cursor.map(str::trim).filter(|c| !c.is_empty()) {
+            params.push(("cursor", c));
+        }
         let raw = self.xrpc_get(
             "social.colibri.beta.community.listMembers",
-            &[("community", community_did), ("limit", &limit_str)],
+            &params,
             Some(&proxy),
         )?;
 
@@ -977,6 +1308,8 @@ impl ColibriClient {
         struct Resp {
             #[serde(default)]
             members: Vec<RawMember>,
+            #[serde(default)]
+            cursor: Option<String>,
         }
         #[derive(Deserialize)]
         struct RawMember {
@@ -984,7 +1317,7 @@ impl ColibriClient {
         }
 
         let resp: Resp = serde_json::from_str(&raw)?;
-        Ok(resp
+        let members = resp
             .members
             .into_iter()
             .map(|m| {
@@ -1008,7 +1341,11 @@ impl ColibriClient {
                     is_bot: m.actor.is_bot,
                 }
             })
-            .collect())
+            .collect();
+        Ok(MemberPage {
+            members,
+            cursor: resp.cursor.filter(|c| !c.trim().is_empty()),
+        })
     }
 
     /// Upload raw bytes to the user's PDS via `com.atproto.repo.uploadBlob`.
@@ -1290,6 +1627,43 @@ impl ColibriClient {
             rkey,
             None,
         )
+    }
+
+    /// List everyone who reacted to a message (`social.colibri.beta.channel.listReactions`).
+    pub fn list_reactions(
+        &self,
+        channel_space: &str,
+        managing_app: &str,
+        message_author: &str,
+        message_rkey: &str,
+        emoji: Option<&str>,
+    ) -> Result<Vec<Reaction>, AtprotoError> {
+        let proxy = if managing_app.is_empty() {
+            self.appview_did()?
+        } else {
+            managing_app.to_string()
+        };
+        let mut params: Vec<(&str, &str)> = vec![
+            ("channel", channel_space),
+            ("messageAuthor", message_author),
+            ("messageRkey", message_rkey),
+            ("limit", "100"),
+        ];
+        if let Some(em) = emoji.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("emoji", em));
+        }
+        let raw = self.xrpc_get(
+            "social.colibri.beta.channel.listReactions",
+            &params,
+            Some(&proxy),
+        )?;
+        #[derive(Deserialize)]
+        struct Resp {
+            #[serde(default)]
+            reactions: Vec<RawReaction>,
+        }
+        let resp: Resp = serde_json::from_str(&raw)?;
+        Ok(resp.reactions.into_iter().map(map_raw_reaction).collect())
     }
 
     /// Add a reaction record to a message in a Colibri channel.
@@ -2151,6 +2525,12 @@ pub(crate) struct RawThreadViewerState {
     #[serde(default = "default_true")]
     pub can_post: bool,
     #[serde(default)]
+    pub can_close: bool,
+    #[serde(default)]
+    pub can_lock: bool,
+    #[serde(default)]
+    pub can_delete: bool,
+    #[serde(default)]
     pub following: bool,
     #[serde(default)]
     pub has_unread: bool,
@@ -2201,6 +2581,9 @@ pub(crate) fn map_raw_thread(raw: RawThreadView) -> ThreadSummary {
         is_closed: raw.closed_at.as_deref().is_some_and(|s| !s.is_empty()),
         is_locked: raw.locked.unwrap_or(false),
         can_post: viewer.as_ref().map(|v| v.can_post).unwrap_or(true),
+        can_close: viewer.as_ref().map(|v| v.can_close).unwrap_or(false),
+        can_lock: viewer.as_ref().map(|v| v.can_lock).unwrap_or(false),
+        can_delete: viewer.as_ref().map(|v| v.can_delete).unwrap_or(false),
         following: viewer.as_ref().map(|v| v.following).unwrap_or(false),
         has_unread: viewer.as_ref().map(|v| v.has_unread).unwrap_or(false),
     }
@@ -2211,6 +2594,8 @@ pub(crate) fn map_raw_thread(raw: RawThreadView) -> ThreadSummary {
 pub(crate) struct RawMessageView {
     pub uri: String,
     pub rkey: String,
+    #[serde(default)]
+    pub placement: Option<String>,
     pub channel: String,
     pub author: RawProfile,
     #[serde(default)]
@@ -2246,7 +2631,7 @@ pub(crate) struct RawByteSlice {
     pub byte_end: usize,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawEmbed {
     #[serde(default)]
@@ -2259,6 +2644,89 @@ pub(crate) struct RawEmbed {
     pub site_name: String,
     #[serde(default)]
     pub theme_color: String,
+    #[serde(default)]
+    pub image: Option<RawEmbedImage>,
+    #[serde(default)]
+    pub provider: Option<RawEmbedProvider>,
+    #[serde(default)]
+    pub author: Option<RawEmbedAuthor>,
+    #[serde(default)]
+    pub media: Vec<RawEmbedMedia>,
+    #[serde(default)]
+    pub post: Option<RawEmbedPost>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawEmbedImage {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub alt: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawEmbedProvider {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawEmbedAuthor {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub avatar: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawEmbedMedia {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub alt: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawEmbedPost {
+    #[serde(default)]
+    pub body: Vec<RawEmbedRichBlock>,
+    #[serde(default)]
+    pub sensitive: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawEmbedRichBlock {
+    #[serde(default)]
+    pub spans: Vec<RawEmbedRichSpan>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawEmbedRichSpan {
+    #[serde(default)]
+    pub text: String,
 }
 
 pub(crate) fn build_emoji_blob_url(appview_url: &str, owner_did: &str, cid: &str) -> String {
@@ -2581,25 +3049,129 @@ fn parse_raw_facets(raw_facets: Vec<RawFacet>, appview_url: &str) -> Vec<TextFac
 fn select_richest_embed(embeds: &[RawEmbed]) -> Option<Attachment> {
     let best = embeds
         .iter()
-        .filter(|e| !e.description.trim().is_empty())
+        .filter(|e| e.post.is_some())
         .last()
+        .or_else(|| embeds.iter().filter(|e| !e.description.trim().is_empty()).last())
         .or_else(|| embeds.iter().filter(|e| !e.title.trim().is_empty()).last())
         .or_else(|| embeds.last())?;
 
+    let site_name = if !best.site_name.trim().is_empty() {
+        Some(best.site_name.trim().to_string())
+    } else if let Some(provider_name) = best
+        .provider
+        .as_ref()
+        .map(|p| p.name.trim())
+        .filter(|s| !s.is_empty())
+    {
+        Some(provider_name.to_string())
+    } else {
+        url::Url::parse(best.uri.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+            .filter(|s| !s.is_empty())
+    };
+
+    let author_name = best.author.as_ref().and_then(|a| {
+        let name = a.name.trim();
+        let handle = a.handle.trim().trim_start_matches('@');
+        if !name.is_empty() && !handle.is_empty() && !name.eq_ignore_ascii_case(handle) {
+            Some(format!("{name} · @{handle}"))
+        } else if !name.is_empty() {
+            Some(name.to_string())
+        } else if !handle.is_empty() {
+            Some(format!("@{handle}"))
+        } else {
+            None
+        }
+    });
+    let author_avatar_url = best
+        .author
+        .as_ref()
+        .and_then(|a| a.avatar.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            best.provider
+                .as_ref()
+                .and_then(|p| p.icon.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+
+    let post_body = best.post.as_ref().and_then(|p| {
+        let lines: Vec<String> = p
+            .body
+            .iter()
+            .map(|b| {
+                b.spans
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<String>()
+            })
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if lines.is_empty() {
+            None
+        } else {
+            Some(lines.join("\n"))
+        }
+    });
+
     let title = if !best.title.trim().is_empty() {
         best.title.trim().to_string()
-    } else if !best.site_name.trim().is_empty() {
-        best.site_name.trim().to_string()
+    } else if author_name.is_some() {
+        String::new()
+    } else if let Some(sn) = &site_name {
+        sn.clone()
     } else {
         best.uri.clone()
     };
 
     let subtitle = if !best.description.trim().is_empty() {
         best.description.trim().to_string()
-    } else if !best.site_name.trim().is_empty() {
-        best.site_name.trim().to_string()
+    } else if let Some(pb) = post_body {
+        pb
+    } else if let Some(sn) = &site_name {
+        sn.clone()
     } else {
         best.uri.clone()
+    };
+
+    let (preview_url, width, height, alt) = if let Some(img) = best
+        .image
+        .as_ref()
+        .filter(|i| !i.url.trim().is_empty())
+    {
+        (
+            Some(img.url.trim().to_string()),
+            img.width,
+            img.height,
+            img.alt.clone().filter(|s| !s.trim().is_empty()),
+        )
+    } else if let Some(media) = best.media.first() {
+        let resolved = media
+            .preview_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if media.kind == "image" && !media.url.trim().is_empty() {
+                    Some(media.url.trim())
+                } else {
+                    None
+                }
+            });
+        (
+            resolved.map(str::to_string),
+            media.width,
+            media.height,
+            media.alt.clone().filter(|s| !s.trim().is_empty()),
+        )
+    } else {
+        (None, None, None, None)
     };
 
     let url = if best.uri.trim().is_empty() {
@@ -2614,11 +3186,14 @@ fn select_richest_embed(embeds: &[RawEmbed]) -> Option<Attachment> {
         kind: AttachmentKind::Link,
         accent_color: parse_hex_color(&best.theme_color).unwrap_or(0x5865F2),
         url,
-        preview_url: None,
-        width: None,
-        height: None,
-        alt: None,
-        spoiler: false,
+        preview_url,
+        width,
+        height,
+        alt,
+        spoiler: best.post.as_ref().is_some_and(|p| p.sensitive),
+        site_name,
+        author_name,
+        author_avatar_url,
     })
 }
 
@@ -2647,6 +3222,17 @@ pub(crate) struct RawAttachment {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct RawBridgedReactor {
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub remote_id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct RawReaction {
     pub emoji: String,
     pub count: u32,
@@ -2654,6 +3240,38 @@ pub(crate) struct RawReaction {
     pub viewer_reacted: bool,
     #[serde(default)]
     pub custom_emoji: Option<RawCustomEmojiRef>,
+    #[serde(default)]
+    pub reactors: Vec<String>,
+    #[serde(default)]
+    pub bridged_reactors: Vec<RawBridgedReactor>,
+}
+
+pub(crate) fn map_raw_reaction(r: RawReaction) -> Reaction {
+    let (custom_emoji_uri, custom_emoji_cid) = match r.custom_emoji {
+        Some(ce) => (
+            Some(ce.uri),
+            ce.cid.filter(|s| !s.trim().is_empty()),
+        ),
+        None => (None, None),
+    };
+    let bridged_reactors = r
+        .bridged_reactors
+        .into_iter()
+        .map(|b| BridgedReactor {
+            platform: b.platform,
+            remote_id: b.remote_id,
+            name: b.name,
+        })
+        .collect();
+    Reaction {
+        emoji: r.emoji,
+        count: r.count,
+        reacted_by_me: r.viewer_reacted,
+        custom_emoji_uri,
+        custom_emoji_cid,
+        reactors: r.reactors,
+        bridged_reactors,
+    }
 }
 
 pub(crate) fn map_raw_message(raw: RawMessageView, my_did: &str, appview_url: &str) -> Message {
@@ -2707,6 +3325,8 @@ pub(crate) fn map_raw_message(raw: RawMessageView, my_did: &str, appview_url: &s
                 AttachmentKind::Image
             } else if att.mime_type.starts_with("video/") {
                 AttachmentKind::Video
+            } else if att.mime_type.starts_with("audio/") {
+                AttachmentKind::Audio
             } else {
                 AttachmentKind::File
             };
@@ -2742,6 +3362,9 @@ pub(crate) fn map_raw_message(raw: RawMessageView, my_did: &str, appview_url: &s
                 height: att.height,
                 alt: att.alt.clone(),
                 spoiler: att.spoiler,
+                site_name: None,
+                author_name: None,
+                author_avatar_url: None,
             }
         })
         .collect();
@@ -2754,26 +3377,7 @@ pub(crate) fn map_raw_message(raw: RawMessageView, my_did: &str, appview_url: &s
 
     let facets = merge_with_detected_links(&raw.text, parse_raw_facets(raw.facets, appview_url));
 
-    let reactions = raw
-        .reactions
-        .into_iter()
-        .map(|r| {
-            let (custom_emoji_uri, custom_emoji_cid) = match r.custom_emoji {
-                Some(ce) => (
-                    Some(ce.uri),
-                    ce.cid.filter(|s| !s.trim().is_empty()),
-                ),
-                None => (None, None),
-            };
-            Reaction {
-                emoji: r.emoji,
-                count: r.count,
-                reacted_by_me: r.viewer_reacted,
-                custom_emoji_uri,
-                custom_emoji_cid,
-            }
-        })
-        .collect();
+    let reactions = raw.reactions.into_iter().map(map_raw_reaction).collect();
 
     let is_mine = raw.author.did == my_did;
     let role_badge = if raw.author.is_bot {
@@ -2807,7 +3411,38 @@ pub(crate) fn map_raw_message(raw: RawMessageView, my_did: &str, appview_url: &s
         thread_reply_count: 0,
         bridged_from,
         is_mine,
+        placement: raw.placement.filter(|s| !s.trim().is_empty()),
     }
+}
+
+fn parse_unread_statuses_response(raw: &str) -> Result<Vec<UnreadStatus>, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        statuses: Vec<RawUnreadStatus>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RawUnreadStatus {
+        channel: String,
+        #[serde(default)]
+        has_unread: bool,
+        #[serde(default)]
+        unread_mentions: u32,
+        #[serde(default)]
+        cursor: Option<String>,
+    }
+    let resp: Resp = serde_json::from_str(raw)?;
+    Ok(resp
+        .statuses
+        .into_iter()
+        .map(|s| UnreadStatus {
+            channel_id: s.channel,
+            has_unread: s.has_unread,
+            unread_mentions: s.unread_mentions,
+            cursor: s.cursor.filter(|c| !c.trim().is_empty()),
+        })
+        .collect())
 }
 
 #[allow(dead_code)]

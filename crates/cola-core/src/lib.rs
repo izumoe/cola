@@ -16,7 +16,7 @@ pub mod stream;
 
 pub use atproto_client::{
     login_with_app_password, ActorProfileSummary, ColibriClient, InvitationDetails,
-    JoinCommunityOutcome, MessagePage,
+    JoinCommunityOutcome, MemberPage, MessagePage, ThreadPage,
 };
 pub use auth::{
     AppViewConfig, AuthCredentials, AuthSession, PersistedSession, SessionState,
@@ -36,10 +36,10 @@ pub use media::{
 };
 pub use mock::MockColaClient;
 pub use models::{
-    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, Channel, ChannelKind,
-    CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile, Message,
-    MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space, StatusUpdateInput,
-    TextFacet, ThreadAnchor, ThreadSummary,
+    Attachment, AttachmentKind, AuthorProfile, BridgeAttribution, BridgedReactor, Channel,
+    ChannelKind, CustomEmoji, EmojiCatalog, EmojiLibrary, EmojiPack, FacetFeature, MemberProfile,
+    Message, MessageReplyRef, PendingAttachment, ProfileUpdateInput, Reaction, Space,
+    StatusUpdateInput, TextFacet, ThreadAnchor, ThreadSummary, UnreadStatus,
 };
 pub use oauth::{
     begin_oauth, complete_oauth, native_client_id_for_appview, refresh_oauth_session,
@@ -525,6 +525,11 @@ mod tests {
             channels_by_space: ch_map,
             last_active_space_id: Some(space.id.clone()),
             last_active_channel_id: Some(channel.id.clone()),
+            muted_space_ids: Vec::new(),
+            muted_channel_ids: Vec::new(),
+            reaction_usage: std::collections::BTreeMap::new(),
+            last_channel_by_space: std::collections::BTreeMap::new(),
+            animate_gifs: true,
         };
         store.save_workspace_cache(&cache).unwrap();
 
@@ -821,6 +826,34 @@ mod tests {
             .find(|f| f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#channel")
             .unwrap();
         assert_eq!(ch_facet["features"][0]["channel"], "3n5rgen");
+    }
+
+    #[test]
+    fn parse_composer_text_handles_multiline_fenced_code_blocks() {
+        let raw = "Before\n```rs\nlet a = 1;\n\nlet b = 2;\n```\nAfter";
+        let (clean, facets) = parse_composer_text(raw, &[], &[], &[]);
+        assert_eq!(clean, "Before\nlet a = 1;\n\nlet b = 2;\nAfter");
+        let cb = facets
+            .iter()
+            .find(|f| {
+                f.features
+                    .iter()
+                    .any(|feat| matches!(feat, FacetFeature::CodeBlock { .. }))
+            })
+            .expect("expected CodeBlock facet");
+        assert_eq!(&clean[cb.byte_start..cb.byte_end], "let a = 1;\n\nlet b = 2;");
+        assert_eq!(
+            cb.features[0],
+            FacetFeature::CodeBlock {
+                lang: Some("rs".to_string())
+            }
+        );
+        let serialized = facets_to_colibri_json(&facets);
+        let cb_json = serialized
+            .iter()
+            .find(|f| f["features"][0]["$type"] == "social.colibri.beta.richtext.facet#codeblock")
+            .expect("expected serialized codeblock facet");
+        assert_eq!(cb_json["features"][0]["lang"], "rs");
     }
 
     #[test]
@@ -1275,7 +1308,14 @@ mod tests {
         );
         assert_eq!(
             format_separator_between_local(10_000, earlier, 17_200, two_hours_later, now).as_deref(),
-            Some("12:00")
+            Some("Today, 12:00")
+        );
+
+        let yest_earlier = LocalDateTime { year: 2026, month: 12, day: 29, hour: 12, minute: 0 };
+        let yest_later = LocalDateTime { year: 2026, month: 12, day: 29, hour: 15, minute: 0 };
+        assert_eq!(
+            format_separator_between_local(10_000, yest_earlier, 20_800, yest_later, now).as_deref(),
+            Some("Yesterday, 15:00")
         );
     }
 
@@ -1630,5 +1670,601 @@ mod tests {
             && p == "/xrpc/social.colibri.beta.thread.create"
             && b.contains(r#""name":"New Thread""#)
             && b.contains(r#""rkey":"tid-9""#)));
+    }
+
+    #[test]
+    fn thread_follow_update_delete_and_sync_frames() {
+        let log = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let log_srv = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, body| {
+            log_srv
+                .lock()
+                .unwrap()
+                .push((method.to_string(), path.to_string(), body.to_string()));
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.polyfill.getStatus") => {
+                    (200, vec![], r#"{"mode":"native"}"#.into())
+                }
+                ("POST", "/xrpc/com.atproto.space.putRecord")
+                | ("POST", "/xrpc/com.atproto.space.deleteRecord")
+                | ("POST", "/xrpc/social.colibri.beta.thread.delete") => {
+                    (200, vec![], r#"{}"#.into())
+                }
+                ("POST", "/xrpc/social.colibri.beta.thread.update") => (
+                    200,
+                    vec![],
+                    r#"{"thread":{"space":"at:space/did:plc:sp1/th-1","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"Renamed","createdBy":"did:plc:me","lastActivityAt":"2026-12-30T12:00:00Z","messageCount":2,"closedAt":"2026-12-30T12:30:00Z","locked":true,"viewer":{"canRead":true,"canPost":false,"canClose":true,"canLock":true,"canDelete":true,"following":true,"hasUnread":false}}}"#.into(),
+                ),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+
+        client
+            .follow_thread("at:space/did:plc:sp1/th-1", "did:web:api.colibri.social")
+            .unwrap();
+        client
+            .unfollow_thread("at:space/did:plc:sp1/th-1", "did:web:api.colibri.social")
+            .unwrap();
+        let updated = client
+            .update_thread(
+                "at:space/did:plc:sp1/th-1",
+                "did:web:api.colibri.social",
+                Some("Renamed"),
+                Some(true),
+                Some(true),
+            )
+            .unwrap();
+        assert_eq!(updated.name, "Renamed");
+        assert!(updated.is_closed);
+        assert!(updated.is_locked);
+        assert!(updated.can_close && updated.can_lock && updated.can_delete);
+        client
+            .delete_thread("at:space/did:plc:sp1/th-1", "did:web:api.colibri.social")
+            .unwrap();
+
+        drop(client);
+        drop(join);
+
+        let calls = log.lock().unwrap();
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/com.atproto.space.putRecord"
+            && b.contains(r#""collection":"social.colibri.beta.thread.follow""#)
+            && b.contains(r#""rkey":"self""#)));
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/com.atproto.space.deleteRecord"
+            && b.contains(r#""collection":"social.colibri.beta.thread.follow""#)
+            && b.contains(r#""rkey":"self""#)));
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.thread.update"
+            && b.contains(r#""closed":true"#)
+            && b.contains(r#""locked":true"#)));
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.thread.delete"
+            && b.contains(r#""thread":"at:space/did:plc:sp1/th-1""#)));
+
+        // WebSocket `#threadEvent` parsing
+        let create_frame = r#"{"$type":"social.colibri.beta.sync.defs#threadEvent","event":"create","community":"did:plc:sp1","channel":"at:space/did:plc:sp1/ch-1","thread":{"space":"at:space/did:plc:sp1/th-9","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"Live Thread","messageCount":1}}"#;
+        match parse_sync_frame(create_frame, "did:plc:me", DEFAULT_APPVIEW_URL).unwrap() {
+            LiveSyncUpdate::ThreadUpserted { space_id, thread } => {
+                assert_eq!(space_id, "did:plc:sp1");
+                assert_eq!(thread.id, "at:space/did:plc:sp1/th-9");
+                assert_eq!(thread.name, "Live Thread");
+            }
+            other => panic!("unexpected update: {other:?}"),
+        }
+        let delete_frame = r#"{"$type":"social.colibri.beta.sync.defs#threadEvent","event":"delete","community":"did:plc:sp1","space":"at:space/did:plc:sp1/th-9"}"#;
+        match parse_sync_frame(delete_frame, "did:plc:me", DEFAULT_APPVIEW_URL).unwrap() {
+            LiveSyncUpdate::ThreadDeleted {
+                space_id,
+                thread_id,
+            } => {
+                assert_eq!(space_id, "did:plc:sp1");
+                assert_eq!(thread_id, "at:space/did:plc:sp1/th-9");
+            }
+            other => panic!("unexpected update: {other:?}"),
+        }
+        let activity_frame = r#"{"$type":"social.colibri.beta.sync.defs#threadEvent","event":"activity","community":"did:plc:sp1","space":"at:space/did:plc:sp1/th-9","lastActivityAt":"2026-12-30T13:00:00Z"}"#;
+        match parse_sync_frame(activity_frame, "did:plc:me", DEFAULT_APPVIEW_URL).unwrap() {
+            LiveSyncUpdate::ThreadActivity {
+                space_id,
+                thread_id,
+                last_activity_at,
+            } => {
+                assert_eq!(space_id, "did:plc:sp1");
+                assert_eq!(thread_id, "at:space/did:plc:sp1/th-9");
+                assert_eq!(last_activity_at, "2026-12-30T13:00:00Z");
+            }
+            other => panic!("unexpected update: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn list_reactions_parses_reactors_and_bridged_reactors() {
+        let log = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let log_srv = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, _body| {
+            log_srv.lock().unwrap().push((method.to_string(), path.to_string()));
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.channel.listReactions") => (
+                    200,
+                    vec![],
+                    r#"{"reactions":[{"emoji":"🔥","count":3,"viewerReacted":true,"reactors":["did:plc:me","did:plc:bob"],"bridgedReactors":[{"registration":"tid1","platform":"Discord","remoteId":"u42","name":"mina"}]}]}"#.into(),
+                ),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+        let reactions = client
+            .list_reactions(
+                "at:space/did:plc:sp1/ch-1",
+                "did:web:api.colibri.social",
+                "did:plc:alice",
+                "tid-1",
+                Some("🔥"),
+            )
+            .unwrap();
+        assert_eq!(reactions.len(), 1);
+        assert_eq!(reactions[0].emoji, "🔥");
+        assert_eq!(reactions[0].count, 3);
+        assert!(reactions[0].reacted_by_me);
+        assert_eq!(reactions[0].reactors, vec!["did:plc:me", "did:plc:bob"]);
+        assert_eq!(reactions[0].bridged_reactors.len(), 1);
+        assert_eq!(reactions[0].bridged_reactors[0].platform, "Discord");
+        assert_eq!(reactions[0].bridged_reactors[0].name, "mina");
+        drop(client);
+        drop(join);
+
+        let calls = log.lock().unwrap();
+        assert!(calls.iter().any(|(m, p)| m == "GET"
+            && p.starts_with("/xrpc/social.colibri.beta.channel.listReactions?")
+            && p.contains("messageAuthor=did%3Aplc%3Aalice")
+            && p.contains("messageRkey=tid-1")));
+    }
+
+    #[test]
+    fn member_and_thread_pagination_passes_and_returns_cursor() {
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log_srv = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, _body| {
+            log_srv.lock().unwrap().push(path.to_string());
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.community.listMembers") => {
+                    if path.contains("cursor=m-next") {
+                        (
+                            200,
+                            vec![],
+                            r#"{"members":[{"actor":{"did":"did:plc:m2","handle":"m2.bsky.social","displayName":"M2"}}]}"#.into(),
+                        )
+                    } else {
+                        (
+                            200,
+                            vec![],
+                            r#"{"cursor":"m-next","members":[{"actor":{"did":"did:plc:m1","handle":"m1.bsky.social","displayName":"M1"}}]}"#.into(),
+                        )
+                    }
+                }
+                ("GET", "/xrpc/social.colibri.beta.thread.listThreads") => {
+                    if path.contains("cursor=t-next") {
+                        (
+                            200,
+                            vec![],
+                            r#"{"threads":[{"space":"at:space/did:plc:sp1/th-2","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"Page 2","messageCount":1}]}"#.into(),
+                        )
+                    } else {
+                        (
+                            200,
+                            vec![],
+                            r#"{"cursor":"t-next","threads":[{"space":"at:space/did:plc:sp1/th-1","channel":"at:space/did:plc:sp1/ch-1","community":"did:plc:sp1","name":"Page 1","messageCount":2}]}"#.into(),
+                        )
+                    }
+                }
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+
+        let m1 = client
+            .list_members_page("did:plc:sp1", "did:web:api.colibri.social", 100, None)
+            .unwrap();
+        assert_eq!(m1.members.len(), 1);
+        assert_eq!(m1.cursor.as_deref(), Some("m-next"));
+        let m2 = client
+            .list_members_page(
+                "did:plc:sp1",
+                "did:web:api.colibri.social",
+                100,
+                m1.cursor.as_deref(),
+            )
+            .unwrap();
+        assert_eq!(m2.members[0].did, "did:plc:m2");
+        assert!(m2.cursor.is_none());
+
+        let t1 = client
+            .list_threads_page("did:plc:sp1", "did:web:api.colibri.social", None, 100, None)
+            .unwrap();
+        assert_eq!(t1.threads.len(), 1);
+        assert_eq!(t1.cursor.as_deref(), Some("t-next"));
+        let t2 = client
+            .list_threads_page(
+                "did:plc:sp1",
+                "did:web:api.colibri.social",
+                None,
+                100,
+                t1.cursor.as_deref(),
+            )
+            .unwrap();
+        assert_eq!(t2.threads[0].name, "Page 2");
+        assert!(t2.cursor.is_none());
+
+        drop(client);
+        drop(join);
+    }
+
+    #[test]
+    fn actor_profile_and_typing_presence_sync_frames() {
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, _body| {
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.actor.getProfile") => (
+                    200,
+                    vec![],
+                    r##"{"profile":{"did":"did:plc:alice","handle":"alice.colibri.social","displayName":"Alice","description":"Hi there","pronouns":"she/her","theme":{"accentColor":"#d97736","bannerColor":"#1e1f22"},"presence":{"onlineState":"away","status":{"text":"Coffee","emoji":"☕"}}}}"##.into(),
+                ),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+        let p = client.get_actor_profile("did:plc:alice").unwrap();
+        assert_eq!(p.did, "did:plc:alice");
+        assert_eq!(p.display_name, "Alice");
+        assert_eq!(p.pronouns, "she/her");
+        assert_eq!(p.online_state, "away");
+        assert_eq!(p.status_text, "Coffee");
+        assert_eq!(p.status_emoji, "☕");
+        // Verify active session was NOT overwritten.
+        assert_eq!(client.current_session().did, "did:plc:me");
+        drop(client);
+        drop(join);
+
+        let typing = r#"{"$type":"social.colibri.beta.sync.defs#typingEvent","did":"did:plc:alice","channel":"at:space/did:plc:sp1/ch-1"}"#;
+        match parse_sync_frame(typing, "did:plc:me", DEFAULT_APPVIEW_URL).unwrap() {
+            LiveSyncUpdate::Typing { channel_id, did } => {
+                assert_eq!(channel_id, "at:space/did:plc:sp1/ch-1");
+                assert_eq!(did, "did:plc:alice");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let presence = r#"{"$type":"social.colibri.beta.sync.defs#presenceEvent","did":"did:plc:alice","presence":{"onlineState":"dnd","status":{"text":"Focus","emoji":"🎧"}}}"#;
+        match parse_sync_frame(presence, "did:plc:me", DEFAULT_APPVIEW_URL).unwrap() {
+            LiveSyncUpdate::PresenceChanged {
+                did,
+                online_state,
+                status_text,
+                status_emoji,
+            } => {
+                assert_eq!(did, "did:plc:alice");
+                assert_eq!(online_state, "dnd");
+                assert_eq!(status_text, "Focus");
+                assert_eq!(status_emoji, "🎧");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unread_status_put_read_cursors_and_sync_frame() {
+        let log = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let log_srv = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, body| {
+            log_srv
+                .lock()
+                .unwrap()
+                .push((method.to_string(), path.to_string(), body.to_string()));
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("GET", "/xrpc/social.colibri.beta.channel.listUnreadStatus") => (
+                    200,
+                    vec![],
+                    r#"{"statuses":[{"channel":"at:space/did:plc:sp1/ch-1","hasUnread":true,"unreadMentions":2,"cursor":"tid-cur-1"}]}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.channel.putReadCursors") => (
+                    200,
+                    vec![],
+                    r#"{"statuses":[{"channel":"at:space/did:plc:sp1/ch-1","hasUnread":false,"unreadMentions":0,"cursor":"tid-cur-2"}]}"#.into(),
+                ),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+        let statuses = client
+            .list_unread_status(Some("did:plc:sp1"), "did:web:api.colibri.social")
+            .unwrap();
+        assert_eq!(statuses.len(), 1);
+        assert!(statuses[0].has_unread);
+        assert_eq!(statuses[0].unread_mentions, 2);
+        assert_eq!(statuses[0].cursor.as_deref(), Some("tid-cur-1"));
+
+        let updated = client
+            .put_read_cursors(
+                "did:plc:sp1",
+                "did:web:api.colibri.social",
+                &[("at:space/did:plc:sp1/ch-1", "tid-cur-2")],
+            )
+            .unwrap();
+        assert!(!updated[0].has_unread);
+        assert_eq!(updated[0].cursor.as_deref(), Some("tid-cur-2"));
+        drop(client);
+        drop(join);
+
+        let calls = log.lock().unwrap();
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.channel.putReadCursors"
+            && b.contains(r#""channel":"ch-1""#)
+            && b.contains(r#""cursor":"tid-cur-2""#)));
+
+        let frame = r#"{"$type":"social.colibri.beta.sync.defs#readCursorEvent","community":"did:plc:sp1","cursors":[{"channel":"ch-1","cursor":"tid-cur-3"}]}"#;
+        match parse_sync_frame(frame, "did:plc:me", DEFAULT_APPVIEW_URL).unwrap() {
+            LiveSyncUpdate::ReadCursorUpdated { space_id, cursors } => {
+                assert_eq!(space_id, "did:plc:sp1");
+                assert_eq!(cursors, vec![("ch-1".to_string(), "tid-cur-3".to_string())]);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn leave_and_create_invitation_endpoints_work() {
+        let log = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let log_srv = Arc::clone(&log);
+        let (base_url, join) = spawn_mock_http(move |method, path, _headers, body| {
+            log_srv
+                .lock()
+                .unwrap()
+                .push((method.to_string(), path.to_string(), body.to_string()));
+            let clean = path.split('?').next().unwrap_or(path);
+            match (method, clean) {
+                ("POST", "/xrpc/social.colibri.beta.community.createInvitation") => (
+                    200,
+                    vec![],
+                    r#"{"invitation":{"code":"inv-xyz789"}}"#.into(),
+                ),
+                ("POST", "/xrpc/social.colibri.beta.community.leave") => (200, vec![], "{}".into()),
+                _ => (404, vec![], r#"{"error":"NotFound"}"#.into()),
+            }
+        });
+
+        let http = build_http_client().unwrap();
+        let session = PersistedSession {
+            did: "did:plc:me".into(),
+            handle: "me.dplc.rip".into(),
+            display_name: "Me".into(),
+            avatar_url: None,
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+            pds_url: base_url,
+            appview_url: DEFAULT_APPVIEW_URL.into(),
+            credentials: AuthCredentials::AppPassword {
+                access_jwt: "jwt".into(),
+                refresh_jwt: "rjwt".into(),
+            },
+        };
+        let client = ColibriClient::with_http(http, session);
+        let code = client.create_invitation("did:plc:sp1").unwrap();
+        assert_eq!(code, "inv-xyz789");
+        client.leave_community("did:plc:sp1").unwrap();
+        drop(client);
+        drop(join);
+
+        let calls = log.lock().unwrap();
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.community.createInvitation"
+            && b.contains(r#""community":"did:plc:sp1""#)));
+        assert!(calls.iter().any(|(m, p, b)| m == "POST"
+            && p == "/xrpc/social.colibri.beta.community.leave"
+            && b.contains(r#""community":"did:plc:sp1""#)));
+    }
+
+    #[test]
+    fn raw_embed_parses_bluesky_post_and_og_preview_fields() {
+        let og_json = r##"{
+            "uri": "at://did:plc:a/social.colibri.beta.message/m1",
+            "rkey": "m1",
+            "channel": "at:space/did:plc:sp1/ch-1",
+            "author": { "did": "did:plc:a", "handle": "a.bsky.social", "displayName": "Alice" },
+            "text": "check https://example.com/post",
+            "createdAt": "2026-12-30T10:00:00Z",
+            "embeds": [{
+                "uri": "https://example.com/post",
+                "title": "Cool Article",
+                "description": "Short OG summary",
+                "siteName": "Example",
+                "themeColor": "#0ea5e9",
+                "image": { "url": "https://example.com/og.png", "width": 1200, "height": 630, "alt": "OG" }
+            }]
+        }"##;
+        let og_parsed: atproto_client::RawMessageView = serde_json::from_str(og_json).unwrap();
+        let og_msg = atproto_client::map_raw_message(og_parsed, "did:plc:me", DEFAULT_APPVIEW_URL);
+        let og_att = og_msg.attachment.unwrap();
+        assert_eq!(og_att.title, "Cool Article");
+        assert_eq!(og_att.subtitle, "Short OG summary");
+        assert_eq!(og_att.site_name.as_deref(), Some("Example"));
+        assert_eq!(og_att.preview_url.as_deref(), Some("https://example.com/og.png"));
+        assert_eq!(og_att.width, Some(1200));
+        assert_eq!(og_att.height, Some(630));
+        assert_eq!(og_att.accent_color, 0x0ea5e9);
+
+        let bsky_json = r##"{
+            "uri": "at://did:plc:a/social.colibri.beta.message/m2",
+            "rkey": "m2",
+            "channel": "at:space/did:plc:sp1/ch-1",
+            "author": { "did": "did:plc:a", "handle": "a.bsky.social", "displayName": "Alice" },
+            "text": "https://bsky.app/profile/bob.bsky.social/post/3k",
+            "createdAt": "2026-12-30T10:01:00Z",
+            "embeds": [{
+                "uri": "https://bsky.app/profile/bob.bsky.social/post/3k",
+                "provider": { "name": "Bluesky" },
+                "author": { "name": "Bob", "handle": "bob.bsky.social", "avatar": "https://cdn.bsky.app/av.jpg" },
+                "media": [{ "kind": "image", "url": "https://cdn.bsky.app/pic.jpg", "width": 800, "height": 600, "alt": "Pic" }],
+                "post": {
+                    "sensitive": true,
+                    "body": [{ "spans": [{ "text": "Hello from " }, { "text": "Bluesky" }] }]
+                }
+            }]
+        }"##;
+        let bsky_parsed: atproto_client::RawMessageView = serde_json::from_str(bsky_json).unwrap();
+        let bsky_msg =
+            atproto_client::map_raw_message(bsky_parsed, "did:plc:me", DEFAULT_APPVIEW_URL);
+        let bsky_att = bsky_msg.attachment.unwrap();
+        assert_eq!(bsky_att.site_name.as_deref(), Some("Bluesky"));
+        assert_eq!(bsky_att.author_name.as_deref(), Some("Bob · @bob.bsky.social"));
+        assert_eq!(bsky_att.author_avatar_url.as_deref(), Some("https://cdn.bsky.app/av.jpg"));
+        assert_eq!(bsky_att.subtitle, "Hello from Bluesky");
+        assert_eq!(bsky_att.preview_url.as_deref(), Some("https://cdn.bsky.app/pic.jpg"));
+        assert!(bsky_att.spoiler);
+    }
+
+    #[test]
+    fn audio_and_file_attachments_parse_correctly() {
+        let raw_json = r#"{
+            "uri": "at://did:plc:a/social.colibri.beta.message/m3",
+            "rkey": "m3",
+            "channel": "at:space/did:plc:sp1/ch-1",
+            "author": { "did": "did:plc:a", "handle": "a.bsky.social", "displayName": "Alice" },
+            "text": "files",
+            "createdAt": "2026-12-30T10:02:00Z",
+            "attachments": [
+                { "name": "track.mp3", "mimeType": "audio/mpeg", "size": 4096, "url": "https://cdn.example.com/track.mp3" },
+                { "name": "notes.pdf", "mimeType": "application/pdf", "size": 2048, "url": "https://cdn.example.com/notes.pdf" }
+            ]
+        }"#;
+        let parsed: atproto_client::RawMessageView = serde_json::from_str(raw_json).unwrap();
+        let msg = atproto_client::map_raw_message(parsed, "did:plc:me", DEFAULT_APPVIEW_URL);
+        assert_eq!(msg.attachments.len(), 2);
+        assert_eq!(msg.attachments[0].kind, AttachmentKind::Audio);
+        assert_eq!(msg.attachments[0].title, "track.mp3");
+        assert_eq!(msg.attachments[0].subtitle, "audio/mpeg · 4 KB");
+        assert_eq!(msg.attachments[1].kind, AttachmentKind::File);
+        assert_eq!(msg.attachments[1].title, "notes.pdf");
+        assert_eq!(msg.attachments[1].subtitle, "application/pdf · 2 KB");
     }
 }

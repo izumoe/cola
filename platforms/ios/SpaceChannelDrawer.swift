@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -50,29 +51,126 @@ struct ColaAvatarView: View {
     }
 }
 
+private let colaAnimatedImageCache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.countLimit = 192
+    return cache
+}()
+
+private func decodeColaImage(data: Data) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        return UIImage(data: data)
+    }
+    let count = CGImageSourceGetCount(source)
+    guard count > 1 else {
+        return UIImage(data: data)
+    }
+    let maxFrames = min(count, 180)
+    var frames: [UIImage] = []
+    frames.reserveCapacity(maxFrames)
+    var totalDuration: TimeInterval = 0
+
+    for i in 0..<maxFrames {
+        guard let cgImage = CGImageSourceCreateImageAtIndex(source, i, nil) else {
+            continue
+        }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
+        var frameDelay: TimeInterval = 0.1
+        if let gif = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+            frameDelay = (gif[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+                ?? (gif[kCGImagePropertyGIFDelayTime] as? Double)
+                ?? frameDelay
+        } else if let png = props?[kCGImagePropertyPNGDictionary] as? [CFString: Any] {
+            frameDelay = (png[kCGImagePropertyAPNGUnclampedDelayTime] as? Double)
+                ?? (png[kCGImagePropertyAPNGDelayTime] as? Double)
+                ?? frameDelay
+        } else if let webp = props?[kCGImagePropertyWebPDictionary] as? [CFString: Any] {
+            frameDelay = (webp[kCGImagePropertyWebPUnclampedDelayTime] as? Double)
+                ?? (webp[kCGImagePropertyWebPDelayTime] as? Double)
+                ?? frameDelay
+        }
+        if frameDelay < 0.02 {
+            frameDelay = 0.02
+        }
+        frames.append(UIImage(cgImage: cgImage))
+        totalDuration += frameDelay
+    }
+
+    guard frames.count > 1, totalDuration > 0 else {
+        return frames.first ?? UIImage(data: data)
+    }
+    return UIImage.animatedImage(with: frames, duration: totalDuration)
+}
+
+private struct ColaUIImageView: UIViewRepresentable {
+    let image: UIImage
+    let animate: Bool
+
+    func makeUIView(context: Context) -> UIImageView {
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFit
+        iv.clipsToBounds = true
+        iv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        iv.setContentHuggingPriority(.defaultLow, for: .vertical)
+        iv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        iv.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        iv.image = animate ? image : (image.images?.first ?? image)
+        return iv
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        let desired = animate ? image : (image.images?.first ?? image)
+        if uiView.image !== desired {
+            uiView.image = desired
+        }
+    }
+}
+
 struct ColaEmojiImageView: View {
     let shortcode: String
     let remoteUrl: String?
     let localPath: String?
     let size: CGFloat
 
+    @AppStorage("cola.animateGifs") private var animateGifs = true
+    @State private var loadedImage: UIImage? = nil
+
     var body: some View {
         let resolvedUrl = resolveMediaURL(localPath: localPath, remoteUrl: remoteUrl)
 
         Group {
-            if let url = resolvedUrl {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFit()
-                    } else {
-                        fallback
-                    }
-                }
+            if let img = loadedImage ?? resolvedUrl.flatMap({ colaAnimatedImageCache.object(forKey: $0.absoluteString as NSString) }) {
+                ColaUIImageView(image: img, animate: animateGifs)
             } else {
                 fallback
             }
         }
         .frame(width: size, height: size)
+        .task(id: resolvedUrl?.absoluteString) {
+            guard let url = resolvedUrl else {
+                loadedImage = nil
+                return
+            }
+            let key = url.absoluteString as NSString
+            if let cached = colaAnimatedImageCache.object(forKey: key) {
+                loadedImage = cached
+                return
+            }
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                let data: Data?
+                if url.isFileURL {
+                    data = try? Data(contentsOf: url)
+                } else {
+                    data = try? await URLSession.shared.data(from: url).0
+                }
+                guard let data, data.count <= 4 * 1024 * 1024 else { return nil }
+                return decodeColaImage(data: data)
+            }.value
+            if let decoded {
+                colaAnimatedImageCache.setObject(decoded, forKey: key)
+                loadedImage = decoded
+            }
+        }
     }
 
     private var fallback: some View {
@@ -96,10 +194,16 @@ struct SpaceChannelDrawer: View {
     var onReorderSpaces: ([String]) -> Void = { _ in }
     let onSelectChannel: (String, String) -> Void
     var onSelectThread: (String, String) -> Void = { _, _ in }
+    var onOpenSpaceInfo: (String) -> Void = { _ in }
+    var onJoinSpaceByInvite: (String) -> Void = { _ in }
 
     @AppStorage("cola.compactChannels") private var compactChannels = false
     @State private var collapsedCategories: Set<String> = []
     @State private var draggingSpaceId: String? = nil
+    @State private var showJoinSpaceAlert = false
+    @State private var inviteInput = ""
+    @State private var showQuickSwitcher = false
+    @State private var switcherQuery = ""
 
     private var sections: [ChannelCategorySection] {
         let grouped = Dictionary(grouping: snapshot.channels) { ch -> String in
@@ -139,8 +243,8 @@ struct SpaceChannelDrawer: View {
                         } label: {
                             HStack(spacing: 0) {
                                 Capsule()
-                                    .fill(active ? ColaTheme.accent : Color.clear)
-                                    .frame(width: 3, height: active ? 24 : 0)
+                                    .fill(active ? ColaTheme.accent : (space.hasUnread ? Color.primary.opacity(0.85) : Color.clear))
+                                    .frame(width: 3, height: active ? 24 : (space.hasUnread ? 8 : 0))
                                     .padding(.trailing, 7)
                                 ColaAvatarView(
                                     initials: space.initials,
@@ -150,6 +254,18 @@ struct SpaceChannelDrawer: View {
                                     cornerRadius: active ? 14 : 23,
                                     background: active ? ColaTheme.accent : Color.secondary.opacity(0.32)
                                 )
+                                .overlay(alignment: .bottomTrailing) {
+                                    if space.unreadMentions > 0 {
+                                        Text(space.unreadMentions > 99 ? "99+" : "\(space.unreadMentions)")
+                                            .font(.cola(size: 9, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 4.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Capsule().fill(Color.red))
+                                            .overlay(Capsule().stroke(ColaTheme.rail(isDark: snapshot.isDark), lineWidth: 1.5))
+                                            .offset(x: 2, y: 2)
+                                    }
+                                }
                                 Spacer(minLength: 0)
                             }
                         }
@@ -169,6 +285,25 @@ struct SpaceChannelDrawer: View {
                             )
                         )
                     }
+
+                    Button {
+                        inviteInput = ""
+                        showJoinSpaceAlert = true
+                    } label: {
+                        HStack(spacing: 0) {
+                            Spacer().frame(width: 10)
+                            Circle()
+                                .fill(Color.secondary.opacity(0.22))
+                                .frame(width: 46, height: 46)
+                                .overlay {
+                                    PhosphorIcon(name: "ic_phosphor_plus", size: 18)
+                                        .foregroundStyle(.primary)
+                                }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Join Space")
                 }
                 .padding(.top, 16)
                 .padding(.bottom, 88)
@@ -178,7 +313,40 @@ struct SpaceChannelDrawer: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 let activeSpace = snapshot.spaces.first(where: { $0.id == snapshot.activeSpaceId })
-                spaceHeader(activeSpace: activeSpace)
+                Button {
+                    if !snapshot.activeSpaceId.isEmpty {
+                        onOpenSpaceInfo(snapshot.activeSpaceId)
+                    }
+                } label: {
+                    spaceHeader(activeSpace: activeSpace)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    switcherQuery = ""
+                    showQuickSwitcher = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("Jump to...")
+                            .font(.cola(.subheadline))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.secondary.opacity(0.14))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .padding(.top, 2)
+                }
+                .buttonStyle(.plain)
 
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 2) {
@@ -206,6 +374,8 @@ struct SpaceChannelDrawer: View {
                                     .padding(.horizontal, 12)
                                     .padding(.top, 12)
                                     .padding(.bottom, 4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -213,7 +383,7 @@ struct SpaceChannelDrawer: View {
                             let isCollapsed = section.name != nil && collapsedCategories.contains(section.id)
                             ForEach(section.channels) { ch in
                                 let selected = ch.id == snapshot.activeChannelId
-                                let channelThreads = snapshot.threads.filter { $0.channelId == ch.id }
+                                let channelThreads = snapshot.threads.filter { $0.channelId == ch.id && $0.following }
                                 let hasSelectedThread = channelThreads.contains { $0.id == snapshot.activeChannelId }
                                 if !isCollapsed || selected || hasSelectedThread {
                                     Button {
@@ -224,20 +394,33 @@ struct SpaceChannelDrawer: View {
                                                 name: ch.kind == .voice ? "ic_phosphor_speaker_high" : "ic_phosphor_hash",
                                                 size: compactChannels ? 14 : 16
                                             )
-                                            .foregroundStyle(selected ? ColaTheme.accent : .secondary)
+                                            .foregroundStyle(selected ? ColaTheme.accent : ((ch.hasUnread && !ch.isMuted) ? .primary : .secondary))
                                             Text(ch.name)
-                                                .font(.cola(compactChannels ? .subheadline : .body, weight: selected ? .semibold : .regular))
-                                                .foregroundStyle(selected ? .primary : .secondary)
+                                                .font(.cola(compactChannels ? .subheadline : .body, weight: (selected || (ch.hasUnread && !ch.isMuted)) ? .semibold : .regular))
+                                                .foregroundStyle((selected || (ch.hasUnread && !ch.isMuted)) ? .primary : .secondary)
                                                 .lineLimit(1)
                                             Spacer()
+                                            if !selected && ch.unreadMentions > 0 {
+                                                Text(ch.unreadMentions > 99 ? "99+" : "\(ch.unreadMentions)")
+                                                    .font(.cola(size: 10, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 5.5)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(Capsule().fill(Color.red))
+                                            } else if !selected && ch.hasUnread && !ch.isMuted {
+                                                Circle()
+                                                    .fill(ColaTheme.accent)
+                                                    .frame(width: 7, height: 7)
+                                            }
                                         }
                                         .padding(.horizontal, 10)
-                                        .frame(height: compactChannels ? 30 : 38)
-                                        
+                                        .frame(maxWidth: .infinity, minHeight: compactChannels ? 30 : 38, maxHeight: compactChannels ? 30 : 38, alignment: .leading)
+                                        .opacity((ch.isMuted && !selected) ? 0.52 : 1.0)
                                         .background(
                                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                 .fill(selected ? ColaTheme.accent.opacity(0.14) : Color.clear)
                                         )
+                                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                         .padding(.horizontal, 8)
                                     }
                                     .buttonStyle(.plain)
@@ -265,11 +448,12 @@ struct SpaceChannelDrawer: View {
                                                 }
                                                 .padding(.leading, 22)
                                                 .padding(.trailing, 10)
-                                                .frame(height: compactChannels ? 26 : 32)
+                                                .frame(maxWidth: .infinity, minHeight: compactChannels ? 26 : 32, maxHeight: compactChannels ? 26 : 32, alignment: .leading)
                                                 .background(
                                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                         .fill(threadSelected ? ColaTheme.accent.opacity(0.14) : Color.clear)
                                                 )
+                                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                                 .padding(.horizontal, 8)
                                             }
                                             .buttonStyle(.plain)
@@ -283,6 +467,39 @@ struct SpaceChannelDrawer: View {
                 }
             }
             .background(ColaTheme.surface(isDark: snapshot.isDark).ignoresSafeArea())
+        }
+        .alert("Join Space", isPresented: $showJoinSpaceAlert) {
+            TextField("Invite code or link", text: $inviteInput)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Cancel", role: .cancel) {}
+            Button("Join") {
+                let trimmed = inviteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    onJoinSpaceByInvite(trimmed)
+                }
+            }
+        } message: {
+            Text("Enter a Colibri invite code or colibri.social invite link.")
+        }
+        .sheet(isPresented: $showQuickSwitcher) {
+            QuickSwitcherSheetView(
+                snapshot: snapshot,
+                query: $switcherQuery,
+                onSelectSpace: { id in
+                    showQuickSwitcher = false
+                    onSelectSpace(id)
+                },
+                onSelectChannel: { sid, cid in
+                    showQuickSwitcher = false
+                    onSelectChannel(sid, cid)
+                },
+                onSelectThread: { sid, tid in
+                    showQuickSwitcher = false
+                    onSelectThread(sid, tid)
+                }
+            )
+            .presentationDetents([.medium, .large])
         }
     }
 
@@ -364,6 +581,87 @@ struct SpaceChannelDrawer: View {
                 Rectangle()
                     .fill(ColaTheme.hairline(isDark: snapshot.isDark))
                     .frame(height: 1)
+            }
+        }
+    }
+}
+
+private struct QuickSwitcherSheetView: View {
+    let snapshot: ViewSnapshot
+    @Binding var query: String
+    let onSelectSpace: (String) -> Void
+    let onSelectChannel: (String, String) -> Void
+    let onSelectThread: (String, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matchingChannels = snapshot.channels.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+        let matchingThreads = snapshot.threads.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+        let matchingSpaces = snapshot.spaces.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+
+        NavigationStack {
+            List {
+                if !matchingChannels.isEmpty {
+                    Section("Channels") {
+                        ForEach(matchingChannels) { ch in
+                            Button {
+                                onSelectChannel(ch.spaceId, ch.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    PhosphorIcon(
+                                        name: ch.kind == .voice ? "ic_phosphor_speaker_high" : "ic_phosphor_hash",
+                                        size: 15
+                                    )
+                                    .foregroundStyle(.secondary)
+                                    Text(ch.name)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                        }
+                    }
+                }
+                if !matchingThreads.isEmpty {
+                    Section("Threads") {
+                        ForEach(matchingThreads) { th in
+                            Button {
+                                onSelectThread(th.spaceId, th.id)
+                            } label: {
+                                Text(th.name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                    }
+                }
+                if !matchingSpaces.isEmpty {
+                    Section("Spaces") {
+                        ForEach(matchingSpaces) { sp in
+                            Button {
+                                onSelectSpace(sp.id)
+                            } label: {
+                                Text(sp.name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Jump to...")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "Spaces, channels, threads")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
             }
         }
     }

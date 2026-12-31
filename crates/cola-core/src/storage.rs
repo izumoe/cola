@@ -19,6 +19,10 @@ pub enum StorageError {
     Serde(#[from] serde_json::Error),
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkspaceCache {
     #[serde(default)]
@@ -29,6 +33,16 @@ pub struct WorkspaceCache {
     pub last_active_space_id: Option<String>,
     #[serde(default)]
     pub last_active_channel_id: Option<String>,
+    #[serde(default)]
+    pub muted_space_ids: Vec<String>,
+    #[serde(default)]
+    pub muted_channel_ids: Vec<String>,
+    #[serde(default)]
+    pub reaction_usage: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub last_channel_by_space: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    pub animate_gifs: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

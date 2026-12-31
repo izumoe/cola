@@ -10,7 +10,7 @@ pub use emoji::{
     is_unicode_emoji_grapheme, rasterize_unicode_emoji, register_noto_emoji_font,
     set_noto_emoji_font_path, split_text_and_unicode_emojis, EmojiSegment,
 };
-pub use feed_view::{mount_cola_window, ColaFeedView};
+pub use feed_view::{mount_cola_window, set_feed_touch_down, ColaFeedView};
 pub use fonts::{register_cola_fonts, COLA_FONT_FAMILY};
 pub use theme::ColaPalette;
 

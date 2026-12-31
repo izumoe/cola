@@ -78,7 +78,7 @@ private val BANNER_SWATCHES = listOf(
     "#7F1D1D",
 )
 
-private val QUICK_REACTIONS = listOf("🔥", "❤️", "👍", "😂", "🎉", "👀", "⚡")
+private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "🔥", "🎉", "👀", "⚡")
 
 fun presenceColor(onlineState: String): Color = when (onlineState.lowercase()) {
     "online" -> Color(0xFF23A55A)
@@ -103,6 +103,7 @@ private fun isLightColor(color: Color): Boolean {
 fun MessageDetailSheetContent(
     payload: SheetPayload.MessageDetail,
     customEmojis: List<CustomEmojiModel> = emptyList(),
+    frequentReactions: List<String> = emptyList(),
     isInThread: Boolean = false,
     onOpenReactionPicker: (String) -> Unit = {},
     onAction: (SheetAction) -> Unit,
@@ -154,79 +155,81 @@ fun MessageDetailSheetContent(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Compact single-line header: bold author + truncated message preview (no duplicate full body).
+        val preview = payload.body.trim().replace(Regex("\\s+"), " ")
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ColaAvatar(
-                displayName = payload.authorName,
-                initials = avatarInitialsFromName(payload.authorName),
-                avatarUrl = payload.authorAvatarUrl,
-                localPath = payload.authorAvatarLocalPath,
-                shape = CircleShape,
-                backgroundColor = MaterialTheme.colorScheme.primary,
-                fontSize = 14.sp,
-                modifier = Modifier.size(40.dp),
+            Text(
+                text = payload.authorName,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
             )
-            Column(modifier = Modifier.weight(1f)) {
+            if (preview.isNotEmpty()) {
                 Text(
-                    text = payload.authorName,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    text = preview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "@${payload.authorHandle} · ${payload.timestamp}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (payload.edited) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                text = "(edited)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
             }
             payload.bridgedSource?.let { src ->
                 Surface(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Text(
                         text = src,
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 260.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Text(text = payload.body, style = MaterialTheme.typography.bodyMedium)
-        }
-
-        // Expanded reaction pills highlighting reactions already toggled by the current user.
-        val existingCustomReactions = payload.reactions.filter {
-            it.customEmojiUri != null || (it.emoji.startsWith(":") && it.emoji.endsWith(":"))
+        // Horizontal quick-reaction row + trailing '+' picker button.
+        data class QuickReactionTile(
+            val emoji: String,
+            val customUrl: String?,
+            val customLocalPath: String?,
+            val reactedByMe: Boolean,
+            val isCustom: Boolean,
+        )
+        val reactionTiles = remember(frequentReactions, payload.reactions, customEmojis) {
+            val tiles = mutableListOf<QuickReactionTile>()
+            val seen = mutableSetOf<String>()
+            fun addEmoji(emoji: String) {
+                if (emoji.isEmpty() || !seen.add(emoji)) return
+                val rx = payload.reactions.find { it.emoji == emoji }
+                val ce = customEmojis.find { it.shortcode == emoji }
+                val customUrl = rx?.customEmojiUrl ?: ce?.imageUrl
+                val customLocal = rx?.customEmojiLocalPath ?: ce?.imageLocalPath
+                val isCustom = rx?.customEmojiUri != null ||
+                    customUrl != null ||
+                    customLocal != null ||
+                    (emoji.startsWith(":") && emoji.endsWith(":"))
+                tiles.add(
+                    QuickReactionTile(
+                        emoji = emoji,
+                        customUrl = customUrl,
+                        customLocalPath = customLocal,
+                        reactedByMe = rx?.reactedByMe == true,
+                        isCustom = isCustom,
+                    ),
+                )
+            }
+            frequentReactions.forEach(::addEmoji)
+            QUICK_REACTIONS.forEach(::addEmoji)
+            payload.reactions.forEach { addEmoji(it.emoji) }
+            customEmojis.take(6).forEach { addEmoji(it.shortcode) }
+            tiles
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -239,279 +242,115 @@ fun MessageDetailSheetContent(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                existingCustomReactions.forEach { rx ->
-                    val reacted = rx.reactedByMe
+                reactionTiles.forEach { tile ->
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (reacted) {
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (tile.reactedByMe) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            MaterialTheme.colorScheme.surfaceContainerHighest
                         },
-                        border = if (reacted) {
+                        border = if (tile.reactedByMe) {
                             BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
                         } else {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            null
                         },
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 onAction(
                                     SheetAction.ToggleReaction(
                                         messageId = payload.messageId,
-                                        emoji = rx.emoji,
+                                        emoji = tile.emoji,
                                     ),
                                 )
                             },
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            ColaEmojiImage(
-                                shortcode = rx.emoji,
-                                imageUrl = rx.customEmojiUrl,
-                                localPath = rx.customEmojiLocalPath,
-                                size = 18.dp,
-                            )
-                            Text(
-                                text = "${rx.count}",
-                                fontSize = 13.sp,
-                                fontWeight = if (reacted) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (reacted) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                        }
-                    }
-                }
-                QUICK_REACTIONS.forEach { emoji ->
-                    val match = payload.reactions.find { it.emoji == emoji }
-                    val reacted = match?.reactedByMe == true
-                    val label = if (match != null) "$emoji ${match.count}" else emoji
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (reacted) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                        },
-                        border = if (reacted) {
-                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                        } else {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                onAction(
-                                    SheetAction.ToggleReaction(
-                                        messageId = payload.messageId,
-                                        emoji = emoji,
-                                    ),
-                                )
-                            },
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 14.sp,
-                            fontWeight = if (reacted) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (reacted) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { onOpenReactionPicker(payload.messageId) },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_phosphor_smiley),
-                        contentDescription = "Add emoji reaction",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Icon(
-                        painter = painterResource(R.drawable.ic_phosphor_plus),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(11.dp),
-                    )
-                }
-            }
-        }
-
-        if (customEmojis.isNotEmpty()) {
-            val packLabel = customEmojis.firstNotNullOfOrNull { it.packName?.takeIf(String::isNotBlank) } ?: "Bluemoji Packs"
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = packLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "More…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { onOpenReactionPicker(payload.messageId) },
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    customEmojis.take(18).forEach { em ->
-                        val match = payload.reactions.find { it.emoji == em.shortcode }
-                        val reacted = match?.reactedByMe == true
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (reacted) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                            },
-                            border = if (reacted) {
-                                BorderStroke(1.25.dp, MaterialTheme.colorScheme.primary)
-                            } else {
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                            },
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    onAction(
-                                        SheetAction.ToggleReaction(
-                                            messageId = payload.messageId,
-                                            emoji = em.shortcode,
-                                        ),
-                                    )
-                                },
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (tile.isCustom) {
                                 ColaEmojiImage(
-                                    shortcode = em.shortcode,
-                                    imageUrl = em.imageUrl,
-                                    localPath = em.imageLocalPath,
+                                    shortcode = tile.emoji,
+                                    imageUrl = tile.customUrl,
+                                    localPath = tile.customLocalPath,
                                     size = 24.dp,
                                 )
+                            } else {
+                                Text(text = tile.emoji, fontSize = 20.sp)
                             }
                         }
                     }
                 }
             }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(
-                onClick = { onAction(SheetAction.ReplyToMessage(messageId = payload.messageId)) },
-                modifier = Modifier.weight(1f),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onOpenReactionPicker(payload.messageId) },
             ) {
-                Text("Reply")
-            }
-            OutlinedButton(
-                onClick = { onAction(SheetAction.CopyMessageText(messageId = payload.messageId)) },
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_phosphor_copy),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Copy")
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_phosphor_plus),
+                        contentDescription = "Add emoji reaction",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
 
-        if (payload.threadId != null) {
-            OutlinedButton(
-                onClick = {
-                    onAction(SheetAction.OpenThread(threadId = payload.threadId))
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+        // Grouped rounded action list.
+        val totalReactionCount = payload.reactions.sumOf { it.count }
+        val actions = buildList<Triple<String, Boolean, () -> Unit>> {
+            add(Triple("Reply", false) { onAction(SheetAction.ReplyToMessage(messageId = payload.messageId)) })
+            if (payload.threadId != null) {
                 val countSuffix = if (payload.threadReplyCount > 0) " (${payload.threadReplyCount})" else ""
-                Text("Open thread$countSuffix")
+                add(Triple("Open thread$countSuffix", false) { onAction(SheetAction.OpenThread(threadId = payload.threadId)) })
+            } else if (!isInThread) {
+                add(Triple("Start thread", false) { showCreateThreadDialog = true })
             }
-        } else if (!isInThread) {
-            OutlinedButton(
-                onClick = { showCreateThreadDialog = true },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Start thread")
+            if (totalReactionCount > 0) {
+                add(Triple("Reactions ($totalReactionCount)", false) { onAction(SheetAction.InspectReactions(messageId = payload.messageId)) })
+            }
+            if (payload.isMine) {
+                add(Triple("Edit", false) { onAction(SheetAction.EditMessage(messageId = payload.messageId)) })
+            }
+            add(Triple("Copy text", false) { onAction(SheetAction.CopyMessageText(messageId = payload.messageId)) })
+            add(Triple("Copy message link", false) { onAction(SheetAction.CopyMessageLink(messageId = payload.messageId)) })
+            if (payload.isMine) {
+                add(Triple("Delete", true) { onAction(SheetAction.DeleteMessage(messageId = payload.messageId)) })
             }
         }
-
-        if (payload.isMine) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onAction(SheetAction.EditMessage(messageId = payload.messageId)) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_phosphor_pencil_simple),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Edit")
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                actions.forEachIndexed { idx, (label, isDestructive, onClick) ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onClick)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (isDestructive) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
                 }
-                Button(
-                    onClick = { onAction(SheetAction.DeleteMessage(messageId = payload.messageId)) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_phosphor_trash),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Delete")
-                }
-            }
-        } else {
-            OutlinedButton(
-                onClick = { onAction(SheetAction.SimulateIncomingMessage) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Simulate Stream")
             }
         }
     }
@@ -1502,6 +1341,1062 @@ fun EmojiPackSheetContent(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(if (!payload.webUrl.isNullOrBlank()) "Open Web" else "Close")
+            }
+        }
+    }
+}
+
+@Composable
+fun MessageReactionsSheetContent(
+    payload: SheetPayload.MessageReactions,
+    onEvent: (HostEvent) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val groups = payload.reactions
+    var selectedEmoji by remember(payload.messageId, payload.initialEmoji, groups) {
+        mutableStateOf(
+            payload.initialEmoji?.takeIf { e -> groups.any { it.emoji == e } }
+                ?: groups.firstOrNull()?.emoji,
+        )
+    }
+    val activeGroup = groups.find { it.emoji == selectedEmoji } ?: groups.firstOrNull()
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Reactions",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            if (payload.isLoading) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        if (groups.isEmpty()) {
+            Text(
+                text = if (payload.isLoading) "Loading reactions…" else "No reactions yet",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                groups.forEach { group ->
+                    val isSelected = group.emoji == activeGroup?.emoji
+                    val isCustom = group.customEmojiUri != null ||
+                        (group.emoji.startsWith(":") && group.emoji.endsWith(":"))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        },
+                        border = BorderStroke(
+                            if (isSelected) 1.5.dp else 1.dp,
+                            if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            },
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { selectedEmoji = group.emoji },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (isCustom) {
+                                ColaEmojiImage(
+                                    shortcode = group.emoji,
+                                    imageUrl = group.customEmojiUrl,
+                                    localPath = group.customEmojiLocalPath,
+                                    size = 18.dp,
+                                )
+                            } else {
+                                Text(text = group.emoji, fontSize = 15.sp)
+                            }
+                            Text(
+                                text = "${group.count}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val reactors = activeGroup?.reactors.orEmpty()
+                if (reactors.isEmpty()) {
+                    Text(
+                        text = if (payload.isLoading) "Loading…" else "No reactor details available",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    reactors.forEach { reactor ->
+                        val isClickable = reactor.bridgedService == null && reactor.did.isNotBlank()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .then(
+                                    if (isClickable) {
+                                        Modifier.clickable { onEvent(HostEvent.OpenUserProfile(did = reactor.did)) }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            ColaAvatar(
+                                displayName = reactor.displayName,
+                                initials = reactor.initials,
+                                avatarUrl = reactor.avatarUrl,
+                                localPath = reactor.avatarLocalPath,
+                                shape = CircleShape,
+                                backgroundColor = Color(0xFF000000L or reactor.avatarColor),
+                                fontSize = 13.sp,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = reactor.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = reactor.bridgedService ?: reactor.handle.takeIf { it.isNotBlank() }?.let { "@$it" }
+                                if (subtitle != null) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            reactor.bridgedService?.let { service ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                ) {
+                                    Text(
+                                        text = service,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class ChannelInfoTab {
+    THREADS,
+    MEMBERS,
+}
+
+private fun memberPresenceRank(onlineState: String): Int = when (onlineState.lowercase()) {
+    "online" -> 0
+    "away", "idle" -> 1
+    "dnd", "busy" -> 2
+    else -> 3
+}
+
+@Composable
+fun ChannelInfoSheetContent(
+    payload: SheetPayload.ChannelInfo,
+    channelId: String,
+    threads: List<ThreadSummaryModel>,
+    members: List<MemberSummaryModel>,
+    hasMoreThreads: Boolean = false,
+    isLoadingMoreThreads: Boolean = false,
+    hasMoreMembers: Boolean = false,
+    isLoadingMoreMembers: Boolean = false,
+    onEvent: (HostEvent) -> Unit,
+    onAction: (SheetAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeThread = payload.thread
+    val channelThreads = remember(threads, channelId) {
+        threads
+            .filter { it.channelId == channelId }
+            .sortedWith(
+                compareBy<ThreadSummaryModel> { it.isClosed }
+                    .thenByDescending { it.following }
+                    .thenByDescending { it.hasUnread }
+                    .thenByDescending { it.messageCount },
+            )
+    }
+    var selectedTab by remember(channelId) { mutableStateOf(ChannelInfoTab.THREADS) }
+    var memberQuery by remember(channelId) { mutableStateOf("") }
+    var showNewThreadDialog by remember(channelId) { mutableStateOf(false) }
+    var newThreadName by remember(channelId) { mutableStateOf("") }
+
+    val sortedMembers = remember(members, memberQuery) {
+        val q = memberQuery.trim().lowercase()
+        members
+            .filter {
+                q.isEmpty() ||
+                    it.displayName.lowercase().contains(q) ||
+                    it.handle.lowercase().contains(q)
+            }
+            .sortedWith(
+                compareBy<MemberSummaryModel> { memberPresenceRank(it.onlineState) }
+                    .thenBy { it.displayName.lowercase() },
+            )
+    }
+
+    if (showNewThreadDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewThreadDialog = false },
+            title = { Text("New Thread") },
+            text = {
+                OutlinedTextField(
+                    value = newThreadName,
+                    onValueChange = { newThreadName = it.take(128) },
+                    label = { Text("Thread name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newThreadName.trim()
+                        showNewThreadDialog = false
+                        newThreadName = ""
+                        onEvent(
+                            HostEvent.CreateThread(
+                                channelId = channelId,
+                                name = trimmed,
+                                anchorMessageId = null,
+                            ),
+                        )
+                    },
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewThreadDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = if (activeThread != null) payload.channelName else "#${payload.channelName}",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "${payload.spaceName} · ${payload.memberCount} members",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (activeThread != null && (activeThread.isClosed || activeThread.isLocked)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    if (activeThread.isClosed) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = "Closed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    if (activeThread.isLocked) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = "Locked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (payload.topic.isNotBlank()) {
+                Text(
+                    text = payload.topic,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+
+        if (activeThread != null) {
+            if (activeThread.following) {
+                OutlinedButton(
+                    onClick = {
+                        onAction(SheetAction.ToggleFollowThread(threadId = activeThread.id))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Following")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        onAction(SheetAction.ToggleFollowThread(threadId = activeThread.id))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Follow thread")
+                }
+            }
+            if (activeThread.canClose || activeThread.canLock) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (activeThread.canClose) {
+                        OutlinedButton(
+                            onClick = {
+                                onAction(
+                                    SheetAction.SetThreadClosed(
+                                        threadId = activeThread.id,
+                                        closed = !activeThread.isClosed,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (activeThread.isClosed) "Reopen" else "Close")
+                        }
+                    }
+                    if (activeThread.canLock) {
+                        OutlinedButton(
+                            onClick = {
+                                onAction(
+                                    SheetAction.SetThreadLocked(
+                                        threadId = activeThread.id,
+                                        locked = !activeThread.isLocked,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (activeThread.isLocked) "Unlock" else "Lock")
+                        }
+                    }
+                }
+            }
+            if (activeThread.canDelete) {
+                Button(
+                    onClick = {
+                        onAction(SheetAction.DeleteThread(threadId = activeThread.id))
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Delete thread")
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = { onAction(SheetAction.ToggleMuteChannel(channelId = channelId)) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (payload.isMuted) "Unmute channel" else "Mute channel")
+            }
+        }
+
+        // Segmented tab switcher: Threads / Members
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                listOf(
+                    ChannelInfoTab.THREADS to "Threads (${channelThreads.size})",
+                    ChannelInfoTab.MEMBERS to "Members (${members.size})",
+                ).forEach { (tab, label) ->
+                    val selected = selectedTab == tab
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.surface
+                        } else {
+                            Color.Transparent
+                        },
+                        tonalElevation = if (selected) 2.dp else 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { selectedTab = tab },
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        when (selectedTab) {
+            ChannelInfoTab.THREADS -> {
+                if (activeThread == null) {
+                    OutlinedButton(
+                        onClick = { showNewThreadDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_phosphor_plus),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("New thread")
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (channelThreads.isEmpty()) {
+                        Text(
+                            text = "No threads in this channel yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    } else {
+                        channelThreads.forEach { t ->
+                            val isCurrent = activeThread?.id == t.id
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isCurrent) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isCurrent) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onAction(SheetAction.OpenThread(threadId = t.id))
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = t.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val metaParts = buildList {
+                                            add(
+                                                if (t.messageCount == 1) "1 reply" else "${t.messageCount} replies",
+                                            )
+                                            if (t.isClosed) add("Closed")
+                                            if (t.isLocked) add("Locked")
+                                        }
+                                        Text(
+                                            text = metaParts.joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (t.following) {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                onEvent(HostEvent.ToggleFollowThread(threadId = t.id))
+                                            },
+                                    ) {
+                                        Text(
+                                            text = if (t.following) "Following" else "Follow",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (t.following) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (hasMoreThreads || isLoadingMoreThreads) {
+                        LaunchedEffect(threads.size, isLoadingMoreThreads) {
+                            if (hasMoreThreads && !isLoadingMoreThreads) {
+                                onEvent(HostEvent.LoadMoreThreads(channelId = channelId))
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            ChannelInfoTab.MEMBERS -> {
+                if (members.size > 8) {
+                    OutlinedTextField(
+                        value = memberQuery,
+                        onValueChange = { memberQuery = it },
+                        placeholder = { Text("Search members") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (sortedMembers.isEmpty()) {
+                        Text(
+                            text = if (members.isEmpty()) "No members loaded" else "No matching members",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    } else {
+                        sortedMembers.forEach { member ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onEvent(HostEvent.OpenUserProfile(did = member.did)) }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(modifier = Modifier.size(36.dp)) {
+                                    ColaAvatar(
+                                        displayName = member.displayName,
+                                        initials = member.initials,
+                                        avatarUrl = member.avatarUrl,
+                                        localPath = member.avatarLocalPath,
+                                        shape = CircleShape,
+                                        backgroundColor = Color(0xFF000000L or member.avatarColor),
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                            .padding(2.dp)
+                                            .clip(CircleShape)
+                                            .background(presenceColor(member.onlineState)),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = member.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (member.isBot) {
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = "BOT",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "@${member.handle}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (hasMoreMembers || isLoadingMoreMembers) {
+                        LaunchedEffect(members.size, isLoadingMoreMembers) {
+                            if (hasMoreMembers && !isLoadingMoreMembers) {
+                                onEvent(HostEvent.LoadMoreMembers)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UserProfileSheetContent(
+    payload: SheetPayload.UserProfile,
+    onAction: (SheetAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bannerColor = parseHexColorOrNull(payload.bannerColor)
+        ?: MaterialTheme.colorScheme.primaryContainer
+    val accentColor = parseHexColorOrNull(payload.accentColor)
+        ?: MaterialTheme.colorScheme.primary
+    val customStatus = listOf(payload.statusEmoji.trim(), payload.statusText.trim())
+        .filter { it.isNotEmpty() }
+        .joinToString(" ")
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(bannerColor),
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset(y = (-28).dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(modifier = Modifier.size(68.dp)) {
+                ColaAvatar(
+                    displayName = payload.displayName,
+                    initials = avatarInitialsFromName(payload.displayName),
+                    avatarUrl = payload.avatarUrl,
+                    localPath = payload.avatarLocalPath,
+                    shape = CircleShape,
+                    backgroundColor = accentColor,
+                    fontSize = 22.sp,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .border(3.dp, MaterialTheme.colorScheme.surfaceContainerLow, CircleShape),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .align(Alignment.BottomEnd)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(3.dp)
+                        .clip(CircleShape)
+                        .background(presenceColor(payload.onlineState)),
+                )
+            }
+            if (payload.isLoading) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .size(18.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.offset(y = (-22).dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = payload.displayName,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (payload.isBot) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = "BOT",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+
+            val handleLine = if (payload.pronouns.isNotBlank()) {
+                "@${payload.handle} · ${payload.pronouns}"
+            } else {
+                "@${payload.handle}"
+            }
+            Text(
+                text = handleLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (customStatus.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = customStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            if (payload.description.isNotBlank()) {
+                Text(
+                    text = payload.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { onAction(SheetAction.CopyText(text = "@${payload.handle}")) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Copy handle")
+                }
+                OutlinedButton(
+                    onClick = { onAction(SheetAction.CopyText(text = payload.did)) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Copy DID")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SpaceInfoSheetContent(
+    payload: SheetPayload.SpaceInfo,
+    onAction: (SheetAction) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var confirmLeave by remember(payload.spaceId) { mutableStateOf(false) }
+
+    if (confirmLeave) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            title = { Text("Leave Space?") },
+            text = { Text("You will leave ${payload.name}. You can rejoin later with an invite link.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmLeave = false
+                        onAction(SheetAction.LeaveSpace(spaceId = payload.spaceId))
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Leave")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLeave = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ColaAvatar(
+                displayName = payload.name,
+                initials = avatarInitialsFromName(payload.name),
+                avatarUrl = payload.iconUrl,
+                localPath = payload.iconLocalPath,
+                shape = RoundedCornerShape(16.dp),
+                backgroundColor = MaterialTheme.colorScheme.primary,
+                fontSize = 20.sp,
+                modifier = Modifier.size(56.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = payload.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val subtitle = buildList {
+                    if (payload.handle.isNotBlank()) add("@${payload.handle}")
+                    if (payload.memberCount > 0) add("${payload.memberCount} members")
+                }.joinToString(" · ")
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        if (payload.description.isNotBlank()) {
+            Text(
+                text = payload.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Button(
+            onClick = { onAction(SheetAction.CreateSpaceInvite(spaceId = payload.spaceId)) },
+            enabled = !payload.isCreatingInvite && !payload.isLeaving,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (payload.isCreatingInvite) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Creating invite...")
+            } else {
+                Text("Create & copy invite link")
+            }
+        }
+
+        if (!payload.inviteUrl.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = payload.inviteUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = { onAction(SheetAction.CopyText(text = payload.inviteUrl)) },
+                    ) {
+                        Text("Copy")
+                    }
+                }
+            }
+        }
+
+        if (!payload.error.isNullOrBlank()) {
+            Text(
+                text = payload.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        OutlinedButton(
+            onClick = { onAction(SheetAction.ToggleMuteSpace(spaceId = payload.spaceId)) },
+            enabled = !payload.isLeaving && !payload.isCreatingInvite,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (payload.isMuted) "Unmute Space" else "Mute Space")
+        }
+
+        if (payload.canLeave) {
+            OutlinedButton(
+                onClick = { confirmLeave = true },
+                enabled = !payload.isLeaving && !payload.isCreatingInvite,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (payload.isLeaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Leaving...")
+                } else {
+                    Text("Leave Space")
+                }
             }
         }
     }

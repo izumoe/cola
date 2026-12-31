@@ -1,9 +1,21 @@
 package dev.cola.mobile
 
+import android.content.res.Configuration
+import android.net.Uri
 import android.view.HapticFeedbackConstants
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,28 +44,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +75,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -72,12 +90,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 private const val COMPOSER_EMOJI_DRAWER_HEIGHT_DP = 380f
+
+private enum class HubTab {
+    SPACES,
+    PROFILE,
+    SETTINGS,
+}
 
 private sealed interface EmojiPickerMode {
     data object None : EmojiPickerMode
@@ -100,6 +127,7 @@ fun NavigationShell(
     onOpenExternalUrl: (String) -> Unit = onOpenAuthUrl,
     onCopyToClipboard: (String) -> Unit = {},
     onPickAttachment: () -> Unit = {},
+    onPickFile: () -> Unit = {},
     onPickAvatar: () -> Unit = {},
     pickedAvatarPath: String? = null,
     onClearPickedAvatar: () -> Unit = {},
@@ -107,7 +135,7 @@ fun NavigationShell(
     initialComposerToolbarExpanded: Boolean = false,
     initialComposerDraft: String? = null,
     initialEmojiPickerOpen: Boolean = false,
-    canvasContent: @Composable (Modifier) -> Unit = { GPUIHostView(modifier = it) },
+    canvasContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     ColaTheme(isDark = snapshot.isDark) {
         val colorScheme = MaterialTheme.colorScheme
@@ -117,15 +145,18 @@ fun NavigationShell(
                 onEvent(HostEvent.ThemeChanged(isDark = snapshot.isDark, palette = dynamicPalette))
             }
         }
+        val context = LocalContext.current
         val view = LocalView.current
         val density = LocalDensity.current
         val layoutDirection = LocalLayoutDirection.current
         val keyboardController = LocalSoftwareKeyboardController.current
-        val drawerState = rememberDrawerState(
-            if (initialDrawerOpen) DrawerValue.Open else DrawerValue.Closed,
-        )
-        val scope = rememberCoroutineScope()
 
+        var isHubOpen by remember { mutableStateOf(initialDrawerOpen) }
+        var hubTab by remember { mutableStateOf(HubTab.SPACES) }
+        var settings by remember { mutableStateOf(loadColaSettings(context)) }
+        var activeImage by remember { mutableStateOf<UiAction.OpenImage?>(null) }
+        var activeVideo by remember { mutableStateOf<UiAction.PlayVideo?>(null) }
+        var isEmojiSearchFocused by remember { mutableStateOf(false) }
         var activeContextMenu by remember { mutableStateOf<UiAction.ShowContextMenu?>(null) }
         var lastTopChromeHeight by remember { mutableFloatStateOf(-1f) }
         var emojiPickerMode by remember {
@@ -155,9 +186,13 @@ fun NavigationShell(
             )
         }
 
+        LaunchedEffect(settings.animateGifs) {
+            onEvent(HostEvent.SetAnimateGifs(enabled = settings.animateGifs))
+        }
+
         val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
         LaunchedEffect(imeBottomDp) {
-            if (imeBottomDp > 40f && emojiPickerMode is EmojiPickerMode.Composer) {
+            if (imeBottomDp > 40f && emojiPickerMode is EmojiPickerMode.Composer && !isEmojiSearchFocused) {
                 emojiPickerMode = EmojiPickerMode.None
             }
         }
@@ -179,20 +214,22 @@ fun NavigationShell(
             actions.collectLatest { action ->
                 when (action) {
                     is UiAction.TriggerHaptic -> {
-                        val constant = when (action.kind) {
-                            HapticKind.SELECTION -> HapticFeedbackConstants.CLOCK_TICK
-                            HapticKind.LIGHT_IMPACT -> HapticFeedbackConstants.CONTEXT_CLICK
-                            HapticKind.MEDIUM_IMPACT -> HapticFeedbackConstants.LONG_PRESS
-                            HapticKind.SUCCESS -> HapticFeedbackConstants.CONFIRM
+                        if (settings.hapticsEnabled) {
+                            val constant = when (action.kind) {
+                                HapticKind.SELECTION -> HapticFeedbackConstants.CLOCK_TICK
+                                HapticKind.LIGHT_IMPACT -> HapticFeedbackConstants.CONTEXT_CLICK
+                                HapticKind.MEDIUM_IMPACT -> HapticFeedbackConstants.LONG_PRESS
+                                HapticKind.SUCCESS -> HapticFeedbackConstants.CONFIRM
+                            }
+                            view.performHapticFeedback(constant)
                         }
-                        view.performHapticFeedback(constant)
                     }
                     is UiAction.SetStatusBarStyle -> onStatusBarStyle(action.style)
                     is UiAction.ShowContextMenu -> activeContextMenu = action
                     is UiAction.OpenAuthUrl -> onOpenAuthUrl(action.url)
                     is UiAction.OpenExternalUrl -> onOpenExternalUrl(action.url)
-                    is UiAction.PlayVideo -> onOpenExternalUrl(action.url)
-                    is UiAction.OpenImage -> onOpenExternalUrl(action.url)
+                    is UiAction.PlayVideo -> activeVideo = action
+                    is UiAction.OpenImage -> activeImage = action
                     is UiAction.CopyToClipboard -> onCopyToClipboard(action.text)
                     is UiAction.PresentSheet -> Unit
                     is UiAction.DismissSheet -> Unit
@@ -209,58 +246,75 @@ fun NavigationShell(
             return@ColaTheme
         }
 
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = {
-                SpaceChannelDrawer(
-                    snapshot = snapshot,
-                    onSelectSpace = { spaceId ->
-                        onEvent(HostEvent.SpaceSelected(spaceId = spaceId))
-                    },
-                    onSelectChannel = { spaceId, channelId ->
-                        onEvent(HostEvent.ChannelSelected(spaceId = spaceId, channelId = channelId))
-                        scope.launch { drawerState.close() }
-                    },
-                    onSelectThread = { spaceId, threadId ->
-                        onEvent(HostEvent.ThreadSelected(spaceId = spaceId, threadId = threadId))
-                        scope.launch { drawerState.close() }
-                    },
-                    onOpenAccount = {
-                        scope.launch { drawerState.close() }
-                        onEvent(HostEvent.OpenAccountSheet)
-                    },
-                )
-            },
+        BackHandler(
+            enabled = snapshot.activeSheet == null &&
+                activeContextMenu == null &&
+                activeImage == null &&
+                activeVideo == null &&
+                (isHubOpen ||
+                    emojiPickerMode != EmojiPickerMode.None ||
+                    snapshot.activeThread != null ||
+                    snapshot.activeChannelId.isNotEmpty()),
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                // Layer 1: Full-bleed embedded GPUI SurfaceView (single scroll owner).
+            when {
+                isHubOpen && hubTab != HubTab.SPACES ->
+                    hubTab = HubTab.SPACES
+                isHubOpen && snapshot.activeChannelId.isNotEmpty() ->
+                    isHubOpen = false
+                emojiPickerMode != EmojiPickerMode.None ->
+                    emojiPickerMode = EmojiPickerMode.None
+                snapshot.activeThread != null ->
+                    onEvent(HostEvent.CloseThread)
+                !isHubOpen ->
+                    isHubOpen = true
+            }
+        }
+
+        CompositionLocalProvider(LocalAnimateGifs provides settings.animateGifs) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Layer 1: Full-bleed embedded GPUI SurfaceView (single scroll owner, never detached or translated).
+            if (canvasContent != null) {
                 canvasContent(Modifier.fillMaxSize())
-
-                // Layer 2: Subtle top scrim matching active Material surface tone.
-                val topScrimColor = MaterialTheme.colorScheme.surface
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(104.dp)
-                        .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(topScrimColor.copy(alpha = 0.88f), Color.Transparent),
-                            ),
-                        ),
-                )
-
-                // Layer 3: Discord-style floating capsule header bar.
-                FloatingChannelBar(
-                    snapshot = snapshot,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onCloseThread = { onEvent(HostEvent.CloseThread) },
-                    onOpenChannelInfo = { onEvent(HostEvent.OpenChannelInfoSheet) },
-                    onRefresh = { onEvent(HostEvent.RefreshChannel) },
-                    onToggleTheme = {
-                        onEvent(HostEvent.ThemeChanged(isDark = !snapshot.isDark))
+            } else {
+                GPUIHostView(
+                    modifier = Modifier.fillMaxSize(),
+                    onOpenDrawer = {
+                        hubTab = HubTab.SPACES
+                        isHubOpen = true
                     },
-                    onOpenAccount = { onEvent(HostEvent.OpenAccountSheet) },
+                )
+            }
+
+            // Layer 2: Opaque-to-transparent top scrim matching active Material surface tone.
+            val topScrimColor = MaterialTheme.colorScheme.surface
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(116.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to topScrimColor,
+                            0.55f to topScrimColor.copy(alpha = 0.96f),
+                            0.82f to topScrimColor.copy(alpha = 0.45f),
+                            1.0f to Color.Transparent,
+                        ),
+                    ),
+            )
+
+            // Layer 3: Discord-style floating capsule header bar.
+            FloatingChannelBar(
+                snapshot = snapshot,
+                showChannelTopic = settings.showChannelTopic,
+                onOpenDrawer = {
+                    hubTab = HubTab.SPACES
+                    isHubOpen = true
+                },
+                    onCloseThread = { onEvent(HostEvent.CloseThread) },
+                    onToggleFollowThread = { threadId ->
+                        onEvent(HostEvent.ToggleFollowThread(threadId = threadId))
+                    },
+                    onOpenChannelInfo = { onEvent(HostEvent.OpenChannelInfoSheet) },
                     onMeasuredHeightDp = { h ->
                         if (abs(h - lastTopChromeHeight) > 0.5f) {
                             lastTopChromeHeight = h
@@ -285,6 +339,34 @@ fun NavigationShell(
                             },
                         ),
                 ) {
+                    if (snapshot.typingUsers.isNotEmpty()) {
+                        val typingLabel = when (snapshot.typingUsers.size) {
+                            1 -> "${snapshot.typingUsers[0]} is typing…"
+                            2 -> "${snapshot.typingUsers[0]} and ${snapshot.typingUsers[1]} are typing…"
+                            else -> "${snapshot.typingUsers[0]} and ${snapshot.typingUsers.size - 1} others are typing…"
+                        }
+                        Text(
+                            text = typingLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(
+                                alpha = if (snapshot.isDark) 0.72f else 0.65f,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                            MaterialTheme.colorScheme.surface,
+                                        ),
+                                    ),
+                                )
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                        )
+                    }
                     ComposerDock(
                         composer = snapshot.composer,
                         members = snapshot.members,
@@ -294,6 +376,7 @@ fun NavigationShell(
                         isDark = snapshot.isDark,
                         onEvent = onEvent,
                         onPickAttachment = onPickAttachment,
+                        onPickFile = onPickFile,
                         onOpenEmojiPicker = {
                             if (isComposerEmojiOpen) {
                                 emojiPickerMode = EmojiPickerMode.None
@@ -305,7 +388,7 @@ fun NavigationShell(
                         isEmojiPickerOpen = isComposerEmojiOpen,
                         pendingEmojiInsert = pendingEmojiInsert,
                         onConsumeEmojiInsert = { pendingEmojiInsert = null },
-                        initialToolbarExpanded = initialComposerToolbarExpanded,
+                        initialToolbarExpanded = initialComposerToolbarExpanded || settings.defaultFormattingToolbar,
                         initialDraft = initialComposerDraft,
                     )
 
@@ -353,6 +436,7 @@ fun NavigationShell(
                                         }
                                     },
                                     onDismiss = { emojiPickerMode = EmojiPickerMode.None },
+                                    onSearchFocusChanged = { isEmojiSearchFocused = it },
                                 )
                             }
                         }
@@ -403,6 +487,208 @@ fun NavigationShell(
                     }
                 }
 
+                // Full-screen Material 3 Hub (Spaces / Profile / Settings) sliding over the warm GPUI SurfaceView.
+                AnimatedVisibility(
+                    visible = isHubOpen,
+                    enter = slideInHorizontally(animationSpec = tween(220)) { -it },
+                    exit = slideOutHorizontally(animationSpec = tween(200)) { -it },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    var hubDragAccum by remember { mutableFloatStateOf(0f) }
+                    val closeThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
+                    Scaffold(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(snapshot.activeChannelId) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { hubDragAccum = 0f },
+                                    onDragEnd = {
+                                        if (hubDragAccum < -closeThresholdPx && snapshot.activeChannelId.isNotEmpty()) {
+                                            isHubOpen = false
+                                        }
+                                        hubDragAccum = 0f
+                                    },
+                                    onDragCancel = { hubDragAccum = 0f },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        hubDragAccum += dragAmount
+                                    },
+                                )
+                            },
+                        bottomBar = {
+                            NavigationBar {
+                                NavigationBarItem(
+                                    selected = hubTab == HubTab.SPACES,
+                                    onClick = { hubTab = HubTab.SPACES },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_phosphor_hash),
+                                            contentDescription = "Spaces",
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    },
+                                    label = { Text("Spaces") },
+                                )
+                                NavigationBarItem(
+                                    selected = hubTab == HubTab.PROFILE,
+                                    onClick = { hubTab = HubTab.PROFILE },
+                                    icon = {
+                                        ColaAvatar(
+                                            displayName = snapshot.auth.displayName ?: "Account",
+                                            initials = avatarInitialsFromName(snapshot.auth.displayName ?: "U", maxChars = 1),
+                                            avatarUrl = snapshot.auth.avatarUrl,
+                                            localPath = snapshot.auth.avatarLocalPath,
+                                            shape = CircleShape,
+                                            backgroundColor = MaterialTheme.colorScheme.primary,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.size(24.dp),
+                                        )
+                                    },
+                                    label = { Text("Profile") },
+                                )
+                                NavigationBarItem(
+                                    selected = hubTab == HubTab.SETTINGS,
+                                    onClick = { hubTab = HubTab.SETTINGS },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_phosphor_gear_six),
+                                            contentDescription = "Settings",
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    },
+                                    label = { Text("Settings") },
+                                )
+                            }
+                        },
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = innerPadding.calculateBottomPadding()),
+                        ) {
+                            when (hubTab) {
+                                HubTab.SPACES -> {
+                                    SpaceChannelDrawer(
+                                        snapshot = snapshot,
+                                        compactChannels = settings.compactChannels,
+                                        onSelectSpace = { spaceId ->
+                                            onEvent(HostEvent.SpaceSelected(spaceId = spaceId))
+                                        },
+                                        onReorderSpaces = { ids ->
+                                            onEvent(HostEvent.ReorderSpaces(spaceIds = ids))
+                                        },
+                                        onSelectChannel = { spaceId, channelId ->
+                                            onEvent(HostEvent.ChannelSelected(spaceId = spaceId, channelId = channelId))
+                                            isHubOpen = false
+                                        },
+                                        onSelectThread = { spaceId, threadId ->
+                                            onEvent(HostEvent.ThreadSelected(spaceId = spaceId, threadId = threadId))
+                                            isHubOpen = false
+                                        },
+                                        onOpenSpaceInfo = { spaceId ->
+                                            onEvent(HostEvent.OpenSpaceInfoSheet(spaceId = spaceId))
+                                        },
+                                        onJoinSpaceByInvite = { input ->
+                                            onEvent(HostEvent.JoinSpaceByInvite(input = input))
+                                        },
+                                        onOpenAccount = { hubTab = HubTab.PROFILE },
+                                        onOpenSettings = { hubTab = HubTab.SETTINGS },
+                                    )
+                                }
+                                HubTab.PROFILE -> {
+                                    val auth = snapshot.auth
+                                    val authMethodLabel = when (auth.authMethod) {
+                                        AuthMethodLabel.OAUTH -> "OAuth"
+                                        AuthMethodLabel.APP_PASSWORD -> "App Password"
+                                        AuthMethodLabel.DEMO -> "Demo"
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .statusBarsPadding()
+                                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                                    ) {
+                                        AccountProfileSheetContent(
+                                            payload = SheetPayload.AccountProfile(
+                                                displayName = auth.displayName ?: auth.handle ?: "Account",
+                                                handle = auth.handle ?: "",
+                                                did = auth.did ?: "",
+                                                avatarUrl = auth.avatarUrl,
+                                                avatarLocalPath = auth.avatarLocalPath,
+                                                description = auth.description,
+                                                pronouns = auth.pronouns,
+                                                accentColor = auth.accentColor,
+                                                bannerColor = auth.bannerColor,
+                                                syncBluesky = auth.syncBluesky,
+                                                onlineState = auth.onlineState,
+                                                statusText = auth.statusText,
+                                                statusEmoji = auth.statusEmoji,
+                                                canEdit = auth.status == AuthStatus.SignedIn,
+                                                pdsUrl = auth.pdsUrl ?: "",
+                                                appviewUrl = auth.appviewUrl,
+                                                authMethodLabel = authMethodLabel,
+                                            ),
+                                            onAction = { action ->
+                                                when (action) {
+                                                    SheetAction.SignOut -> {
+                                                        isHubOpen = false
+                                                        onEvent(HostEvent.SignOut)
+                                                    }
+                                                    SheetAction.SwitchToDemo -> {
+                                                        isHubOpen = false
+                                                        onEvent(HostEvent.EnterDemoMode)
+                                                    }
+                                                    SheetAction.OpenEditProfile -> {
+                                                        onEvent(HostEvent.OpenEditProfileSheet)
+                                                    }
+                                                    SheetAction.Close -> {
+                                                        if (snapshot.activeChannelId.isNotEmpty()) {
+                                                            isHubOpen = false
+                                                        }
+                                                    }
+                                                    else -> Unit
+                                                }
+                                            },
+                                            onEvent = onEvent,
+                                        )
+                                    }
+                                }
+                                HubTab.SETTINGS -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .statusBarsPadding(),
+                                    ) {
+                                        SettingsSheetContent(
+                                            snapshot = snapshot,
+                                            settings = settings,
+                                            onUpdateSettings = { next ->
+                                                settings = next
+                                                saveColaSettings(context, next)
+                                            },
+                                            onThemeModeChanged = { mode ->
+                                                val targetDark = when (mode) {
+                                                    "dark" -> true
+                                                    "light" -> false
+                                                    else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                                                        Configuration.UI_MODE_NIGHT_YES
+                                                }
+                                                onEvent(HostEvent.ThemeChanged(isDark = targetDark))
+                                            },
+                                            onRefreshChannel = { onEvent(HostEvent.RefreshChannel) },
+                                            onDismiss = {
+                                                if (snapshot.activeChannelId.isNotEmpty()) {
+                                                    isHubOpen = false
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Layer 6: Native ModalBottomSheet with partial/expanded detents.
                 snapshot.activeSheet?.let { sheet ->
                     val sheetState = rememberModalBottomSheetState(
@@ -422,6 +708,14 @@ fun NavigationShell(
                         SheetContent(
                             sheet = sheet,
                             customEmojis = snapshot.customEmojis,
+                            frequentReactions = snapshot.frequentReactions,
+                            channelId = snapshot.activeParentChannelId ?: snapshot.activeChannelId,
+                            threads = snapshot.threads,
+                            members = snapshot.members,
+                            hasMoreThreads = snapshot.hasMoreThreads,
+                            isLoadingMoreThreads = snapshot.isLoadingMoreThreads,
+                            hasMoreMembers = snapshot.hasMoreMembers,
+                            isLoadingMoreMembers = snapshot.isLoadingMoreMembers,
                             isInThread = snapshot.activeThread != null,
                             pickedAvatarPath = pickedAvatarPath,
                             onPickAvatar = onPickAvatar,
@@ -447,6 +741,21 @@ fun NavigationShell(
                             },
                         )
                     }
+                }
+
+                activeImage?.let { img ->
+                    NativeImageLightboxDialog(
+                        target = img,
+                        onDismiss = { activeImage = null },
+                    )
+                }
+
+                activeVideo?.let { vid ->
+                    NativeVideoPlayerDialog(
+                        target = vid,
+                        onOpenExternal = { onOpenExternalUrl(vid.url) },
+                        onDismiss = { activeVideo = null },
+                    )
                 }
 
                 // Layer 7: Modal Reaction Emoji Picker (Composer uses the inline docked drawer above).
@@ -507,24 +816,23 @@ fun NavigationShell(
                 }
             }
         }
+        }
     }
-}
 
 @Composable
 private fun FloatingChannelBar(
     snapshot: ViewSnapshot,
+    showChannelTopic: Boolean = true,
     onOpenDrawer: () -> Unit,
     onCloseThread: () -> Unit,
+    onToggleFollowThread: (String) -> Unit,
     onOpenChannelInfo: () -> Unit,
-    onRefresh: () -> Unit,
-    onToggleTheme: () -> Unit,
-    onOpenAccount: () -> Unit,
     onMeasuredHeightDp: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-        alpha = if (snapshot.isDark) 0.95f else 0.97f,
+        alpha = if (snapshot.isDark) 0.98f else 0.99f,
     )
     val dotColor = when (snapshot.connectionStatus) {
         ConnectionStatus.CONNECTED -> Color(0xFF23A55A)
@@ -590,13 +898,15 @@ private fun FloatingChannelBar(
                     .clickable(onClick = onOpenChannelInfo)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+                if (snapshot.connectionStatus != ConnectionStatus.CONNECTED) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Column {
                     Text(
                         text = if (snapshot.activeThread != null) {
@@ -612,69 +922,210 @@ private fun FloatingChannelBar(
                     Text(
                         text = if (snapshot.activeThread != null) {
                             "#${snapshot.activeParentChannelName ?: "channel"} · ${snapshot.spaceName}"
+                        } else if (showChannelTopic && snapshot.channelTopic.isNotBlank()) {
+                            snapshot.channelTopic
                         } else {
                             snapshot.spaceName
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = if (snapshot.isDark) 0.74f else 0.68f,
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            if (snapshot.auth.status == AuthStatus.SignedIn) {
+            snapshot.activeThread?.let { activeThread ->
                 Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (activeThread.following) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onRefresh),
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onToggleFollowThread(activeThread.id) },
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_phosphor_arrows_clockwise),
-                            contentDescription = "Refresh channel",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
+                    Text(
+                        text = if (activeThread.following) "Following" else "Follow",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activeThread.following) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimary
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
                 }
             }
+        }
+    }
+}
 
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+@Composable
+private fun NativeImageLightboxDialog(
+    target: UiAction.OpenImage,
+    onDismiss: () -> Unit,
+) {
+    val bitmap = rememberColaBitmap(remoteUrl = target.url, localPath = null)
+    var scale by remember(target.url) { mutableFloatStateOf(1f) }
+    var offsetX by remember(target.url) { mutableFloatStateOf(0f) }
+    var offsetY by remember(target.url) { mutableFloatStateOf(0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = target.alt ?: target.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(target.url) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                scale = nextScale
+                                if (nextScale > 1f) {
+                                    offsetX += pan.x
+                                    offsetY += pan.y
+                                } else {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            }
+                        }
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            translationY = offsetY
+                        },
+                )
+            } else {
+                Text(
+                    text = "Loading image…",
+                    color = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
+            Row(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggleTheme),
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = target.title.ifBlank { "Image" },
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
                     Icon(
-                        painter = painterResource(
-                            if (snapshot.isDark) R.drawable.ic_phosphor_sun else R.drawable.ic_phosphor_moon,
-                        ),
-                        contentDescription = if (snapshot.isDark) "Switch to light mode" else "Switch to dark mode",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(17.dp),
+                        painter = painterResource(R.drawable.ic_phosphor_x),
+                        contentDescription = "Close",
+                        tint = Color.White,
                     )
                 }
             }
 
-            ColaAvatar(
-                displayName = snapshot.auth.displayName ?: "Account",
-                initials = avatarInitialsFromName(snapshot.auth.displayName ?: "U", maxChars = 1),
-                avatarUrl = snapshot.auth.avatarUrl,
-                localPath = snapshot.auth.avatarLocalPath,
-                shape = CircleShape,
-                backgroundColor = MaterialTheme.colorScheme.primary,
-                fontSize = 13.sp,
+            if (!target.alt.isNullOrBlank()) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter),
+                ) {
+                    Text(
+                        text = target.alt,
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NativeVideoPlayerDialog(
+    target: UiAction.PlayVideo,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val controller = MediaController(ctx)
+                        controller.setAnchorView(this)
+                        setMediaController(controller)
+                        setVideoURI(Uri.parse(target.url))
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = false
+                            start()
+                        }
+                    }
+                },
                 modifier = Modifier
-                    .size(32.dp)
-                    .clickable(onClick = onOpenAccount),
+                    .fillMaxWidth()
+                    .align(Alignment.Center),
             )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = target.title.ifBlank { "Video" },
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onOpenExternal) {
+                    Text("Open", color = Color.White)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_phosphor_x),
+                        contentDescription = "Close",
+                        tint = Color.White,
+                    )
+                }
+            }
         }
     }
 }
@@ -683,6 +1134,14 @@ private fun FloatingChannelBar(
 private fun SheetContent(
     sheet: ActiveSheetSnapshot,
     customEmojis: List<CustomEmojiModel>,
+    frequentReactions: List<String>,
+    channelId: String,
+    threads: List<ThreadSummaryModel>,
+    members: List<MemberSummaryModel>,
+    hasMoreThreads: Boolean,
+    isLoadingMoreThreads: Boolean,
+    hasMoreMembers: Boolean,
+    isLoadingMoreMembers: Boolean,
     isInThread: Boolean,
     pickedAvatarPath: String?,
     onPickAvatar: () -> Unit,
@@ -703,6 +1162,7 @@ private fun SheetContent(
                 MessageDetailSheetContent(
                     payload = payload,
                     customEmojis = customEmojis,
+                    frequentReactions = frequentReactions,
                     isInThread = isInThread,
                     onOpenReactionPicker = onOpenReactionPicker,
                     onAction = onAction,
@@ -710,39 +1170,19 @@ private fun SheetContent(
             }
 
             is SheetPayload.ChannelInfo -> {
-                Text(
-                    text = "#${payload.channelName}",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                ChannelInfoSheetContent(
+                    payload = payload,
+                    channelId = channelId,
+                    threads = threads,
+                    members = members,
+                    hasMoreThreads = hasMoreThreads,
+                    isLoadingMoreThreads = isLoadingMoreThreads,
+                    hasMoreMembers = hasMoreMembers,
+                    isLoadingMoreMembers = isLoadingMoreMembers,
+                    onEvent = onEvent,
+                    onAction = onAction,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-                Text(
-                    text = "${payload.spaceName} · ${payload.memberCount} members",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(text = payload.topic, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    text = "Status: ${payload.connectionLabel}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { onAction(SheetAction.RefreshChannel) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Refresh")
-                    }
-                    Button(
-                        onClick = { onAction(SheetAction.Close) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Done")
-                    }
-                }
             }
 
             is SheetPayload.AccountProfile -> {
@@ -767,6 +1207,30 @@ private fun SheetContent(
 
             is SheetPayload.EmojiPack -> {
                 EmojiPackSheetContent(
+                    payload = payload,
+                    onAction = onAction,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+
+            is SheetPayload.MessageReactions -> {
+                MessageReactionsSheetContent(
+                    payload = payload,
+                    onEvent = onEvent,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+
+            is SheetPayload.UserProfile -> {
+                UserProfileSheetContent(
+                    payload = payload,
+                    onAction = onAction,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+
+            is SheetPayload.SpaceInfo -> {
+                SpaceInfoSheetContent(
                     payload = payload,
                     onAction = onAction,
                     modifier = Modifier.weight(1f, fill = false),

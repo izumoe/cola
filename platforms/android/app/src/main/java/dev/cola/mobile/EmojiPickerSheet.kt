@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -213,6 +214,7 @@ fun EmojiPickerSheetContent(
     onPickCustomEmoji: (CustomEmojiModel) -> Unit,
     onInspectPack: (EmojiPackModel) -> Unit,
     onDismiss: () -> Unit,
+    onSearchFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var query by remember { mutableStateOf("") }
@@ -321,7 +323,9 @@ fun EmojiPickerSheetContent(
                             fontSize = 14.sp,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { onSearchFocusChanged(it.isFocused) },
                     )
                 }
                 if (query.isNotEmpty()) {

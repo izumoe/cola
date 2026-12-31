@@ -601,7 +601,6 @@ dependencies = [
  "cola-gpui",
  "cola-state",
  "cola-ui-models",
- "gpui",
  "gpui-mobile",
  "jni 0.22.5",
  "log",

@@ -163,6 +163,7 @@ struct EmojiPickerSheetView: View {
     var customEmojis: [CustomEmojiModel] = []
     var title: String = "Emoji"
     var isDocked: Bool = false
+    var onSearchFocusChanged: (Bool) -> Void = { _ in }
     let onPickUnicode: (String) -> Void
     let onPickCustomEmoji: (CustomEmojiModel) -> Void
     let onInspectPack: (EmojiPackModel) -> Void
@@ -171,6 +172,7 @@ struct EmojiPickerSheetView: View {
     @State private var query: String = ""
     @State private var selectedSectionId: String? = nil
     @State private var collapsedIds: Set<String> = []
+    @FocusState private var isSearchFocused: Bool
 
     private let bluemojiColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 6)
     private let unicodeColumns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
@@ -237,6 +239,12 @@ struct EmojiPickerSheetView: View {
             TextField("Search emojis & packs…", text: $query)
                 .font(.cola(.subheadline))
                 .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($isSearchFocused)
+                .id("cola-emoji-search-field")
+                .onChange(of: isSearchFocused) { _, focused in
+                    onSearchFocusChanged(focused)
+                }
             if !query.isEmpty {
                 Button { query = "" } label: {
                     PhosphorIcon(name: "ic_phosphor_x", size: 14).foregroundStyle(.secondary)
@@ -248,7 +256,10 @@ struct EmojiPickerSheetView: View {
         .padding(.vertical, 8)
         .background(Capsule().fill(Color.secondary.opacity(0.14)))
 
-        let closeButton = Button(action: onDismiss) {
+        let closeButton = Button {
+            isSearchFocused = false
+            onDismiss()
+        } label: {
             PhosphorIcon(name: "ic_phosphor_x", size: 15)
                 .foregroundStyle(.secondary)
                 .frame(width: 30, height: 30)

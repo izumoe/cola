@@ -1,6 +1,7 @@
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 private enum IosAutocompleteItem: Identifiable {
     case member(MemberSummaryModel)
@@ -54,8 +55,13 @@ struct ComposerDock: View {
     @State private var draft: String = ""
     @State private var lastSyncedRevision: UInt64 = 0
     @State private var toolbarExpanded: Bool = false
-    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var attachmentThumbnails: [String: UIImage] = [:]
+    @State private var editingAttachmentIndex: Int? = nil
+    @State private var editAltText: String = ""
+    @State private var editSpoiler: Bool = false
+    @State private var showPhotosPicker: Bool = false
+    @State private var showFileImporter: Bool = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -145,7 +151,10 @@ struct ComposerDock: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(
+                    ColaTheme.surface(isDark: isDark).opacity(0.96),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(.primary.opacity(0.12), lineWidth: 0.75)
@@ -202,13 +211,86 @@ struct ComposerDock: View {
                 onConsumeEmojiInsert()
             }
         }
-        .onChange(of: pickedPhoto) { _, item in
-            guard let item else { return }
+        .onChange(of: pickedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            let batch = items
+            pickedPhotos = []
             Task {
-                if let media = await stagePickedMedia(item) {
-                    onEvent(.attachmentAdded(localPath: media.localPath, fileName: media.fileName, mimeType: media.mimeType))
+                for item in batch {
+                    if let media = await stagePickedMedia(item) {
+                        onEvent(.attachmentAdded(localPath: media.localPath, fileName: media.fileName, mimeType: media.mimeType))
+                    }
                 }
-                pickedPhoto = nil
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { editingAttachmentIndex != nil },
+                set: { if !$0 { editingAttachmentIndex = nil } }
+            )
+        ) {
+            NavigationStack {
+                Form {
+                    Section("Alt text") {
+                        TextField("Describe this image or video", text: $editAltText, axis: .vertical)
+                            .lineLimit(3...6)
+                    }
+                    Section {
+                        Toggle("Mark as spoiler", isOn: $editSpoiler)
+                    }
+                }
+                .navigationTitle("Attachment options")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            editingAttachmentIndex = nil
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            if let idx = editingAttachmentIndex {
+                                onEvent(.attachmentUpdated(index: idx, alt: editAltText, spoiler: editSpoiler))
+                            }
+                            editingAttachmentIndex = nil
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .photosPicker(
+            isPresented: $showPhotosPicker,
+            selection: $pickedPhotos,
+            maxSelectionCount: max(1, 4 - composer.pendingAttachments.count),
+            matching: .any(of: [.images, .videos])
+        )
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case let .success(urls) = result else { return }
+            let remaining = max(0, 4 - composer.pendingAttachments.count)
+            guard remaining > 0 else { return }
+            let uploadsDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cola_uploads", isDirectory: true)
+            try? FileManager.default.createDirectory(at: uploadsDir, withIntermediateDirectories: true)
+            for url in urls.prefix(remaining) {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                let fileName = url.lastPathComponent
+                let dest = uploadsDir.appendingPathComponent("\(UUID().uuidString)-\(fileName)")
+                do {
+                    if FileManager.default.fileExists(atPath: dest.path) {
+                        try FileManager.default.removeItem(at: dest)
+                    }
+                    try FileManager.default.copyItem(at: url, to: dest)
+                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    onEvent(.attachmentAdded(localPath: dest.path, fileName: fileName, mimeType: mime))
+                } catch {
+                    continue
+                }
             }
         }
         .task(id: composer.pendingAttachments.map(\.localPath)) {
@@ -377,46 +459,80 @@ struct ComposerDock: View {
                 HStack(spacing: 8) {
                     ForEach(Array(composer.pendingAttachments.enumerated()), id: \.element.id) { idx, att in
                         ZStack(alignment: .topTrailing) {
-                            if att.isImage {
-                                if let img = attachmentThumbnails[att.localPath] {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 64, height: 64)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                } else {
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.secondary.opacity(0.24))
-                                        .frame(width: 64, height: 64)
-                                }
-                            } else if ["mp4", "mov", "m4v"].contains(URL(fileURLWithPath: att.fileName).pathExtension.lowercased()) {
-                                ZStack {
-                                    if let thumb = attachmentThumbnails[att.localPath] {
-                                        Image(uiImage: thumb)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 64, height: 64)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            Button {
+                                editAltText = att.alt
+                                editSpoiler = att.spoiler
+                                editingAttachmentIndex = idx
+                            } label: {
+                                ZStack(alignment: .bottomLeading) {
+                                    if att.isImage {
+                                        if let img = attachmentThumbnails[att.localPath] {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 64, height: 64)
+                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(Color.secondary.opacity(0.24))
+                                                .frame(width: 64, height: 64)
+                                        }
+                                    } else if ["mp4", "mov", "m4v"].contains(URL(fileURLWithPath: att.fileName).pathExtension.lowercased()) {
+                                        ZStack {
+                                            if let thumb = attachmentThumbnails[att.localPath] {
+                                                Image(uiImage: thumb)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 64, height: 64)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            } else {
+                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                    .fill(Color.secondary.opacity(0.24))
+                                                    .frame(width: 64, height: 64)
+                                            }
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 16, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .padding(7)
+                                                .background(Circle().fill(Color.black.opacity(0.55)))
+                                        }
                                     } else {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(Color.secondary.opacity(0.24))
-                                            .frame(width: 64, height: 64)
+                                        HStack(spacing: 6) {
+                                            PhosphorIcon(
+                                                name: att.mimeType.hasPrefix("audio/") ? "ic_phosphor_speaker_high" : "ic_phosphor_paperclip",
+                                                size: 15
+                                            )
+                                            Text(att.fileName).font(.cola(.caption2)).lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 12)
+                                        .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
                                     }
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 16, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(7)
-                                        .background(Circle().fill(Color.black.opacity(0.55)))
+
+                                    if att.spoiler || !att.alt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        HStack(spacing: 3) {
+                                            if !att.alt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                                Text("ALT")
+                                                    .font(.cola(size: 8, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 4)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(Capsule().fill(Color.black.opacity(0.75)))
+                                            }
+                                            if att.spoiler {
+                                                Text("SPOILER")
+                                                    .font(.cola(size: 8, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 4)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(Capsule().fill(Color.red.opacity(0.85)))
+                                            }
+                                        }
+                                        .padding(4)
+                                    }
                                 }
-                            } else {
-                                HStack(spacing: 6) {
-                                    PhosphorIcon(name: "ic_phosphor_paperclip", size: 15)
-                                    Text(att.fileName).font(.cola(.caption2)).lineLimit(1)
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 12)
-                                .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
                             }
+                            .buttonStyle(.plain)
 
                             Button {
                                 deleteStagedUploadIfOwned(at: att.localPath)
@@ -490,15 +606,32 @@ struct ComposerDock: View {
 
     private func composerInputRow(isEditing: Bool, overLimit: Bool, canSend: Bool) -> some View {
         HStack(alignment: .bottom, spacing: 6) {
-            PhotosPicker(selection: $pickedPhoto, matching: .any(of: [.images, .videos])) {
+            Menu {
+                Button {
+                    showPhotosPicker = true
+                } label: {
+                    Label("Photos & Videos", systemImage: "photo.on.rectangle")
+                }
+                Button {
+                    showFileImporter = true
+                } label: {
+                    Label("Files & Audio", systemImage: "doc")
+                }
+            } label: {
                 PhosphorIcon(name: "ic_phosphor_plus", size: 18)
                     .foregroundStyle(.primary)
                     .frame(width: 38, height: 38)
                     .background(Circle().fill(Color.secondary.opacity(0.20)))
             }
-            .disabled(!composer.enabled || isEditing)
+            .disabled(!composer.enabled || isEditing || composer.pendingAttachments.count >= 4)
 
-            TextField(isEditing ? "Edit message…" : composer.placeholder, text: $draft, axis: .vertical)
+            TextField(
+                "",
+                text: $draft,
+                prompt: Text(isEditing ? "Edit message…" : composer.placeholder)
+                    .foregroundStyle(Color.primary.opacity(isDark ? 0.58 : 0.52)),
+                axis: .vertical
+            )
                 .id("cola-composer-textfield")
                 .font(.cola(.body))
                 .lineLimit(1...5)
@@ -521,15 +654,17 @@ struct ComposerDock: View {
             Button {
                 toolbarExpanded.toggle()
             } label: {
-                PhosphorIcon(name: "ic_phosphor_text_b", size: 16)
-                    .foregroundStyle(toolbarExpanded ? ColaTheme.accent : Color.secondary)
+                Text("Aa")
+                    .font(.cola(size: 14, weight: .semibold))
+                    .foregroundStyle(toolbarExpanded ? ColaTheme.accent : Color.primary.opacity(isDark ? 0.72 : 0.65))
                     .frame(width: 36, height: 38)
             }
+            .accessibilityLabel(toolbarExpanded ? "Hide formatting tools" : "Show formatting tools")
             .disabled(!composer.enabled)
 
             Button(action: onOpenEmojiPicker) {
                 PhosphorIcon(name: "ic_phosphor_smiley", size: 20)
-                    .foregroundStyle(isEmojiPickerOpen ? ColaTheme.accent : Color.secondary)
+                    .foregroundStyle(isEmojiPickerOpen ? ColaTheme.accent : Color.primary.opacity(isDark ? 0.72 : 0.65))
                     .frame(width: 36, height: 38)
                     .background(
                         Circle().fill(isEmojiPickerOpen ? ColaTheme.accent.opacity(0.16) : Color.clear)

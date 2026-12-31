@@ -166,6 +166,9 @@ impl MockColaClient {
             is_closed: false,
             is_locked: false,
             can_post: true,
+            can_close: true,
+            can_lock: true,
+            can_delete: true,
             following: true,
             has_unread: false,
         }]
@@ -235,6 +238,9 @@ impl MockColaClient {
                     height: None,
                     alt: None,
                     spoiler: false,
+                    site_name: None,
+                    author_name: None,
+                    author_avatar_url: None,
                 },
                 &[("✨", 3)],
             ),
@@ -259,6 +265,9 @@ impl MockColaClient {
                     height: None,
                     alt: None,
                     spoiler: false,
+                    site_name: Some("colibri.social".to_string()),
+                    author_name: None,
+                    author_avatar_url: None,
                 },
                 &[("👀", 2)],
             ),
@@ -283,6 +292,9 @@ impl MockColaClient {
                     height: None,
                     alt: None,
                     spoiler: false,
+                    site_name: None,
+                    author_name: None,
+                    author_avatar_url: None,
                 },
                 &[],
             ),
@@ -310,6 +322,9 @@ impl MockColaClient {
                     height: None,
                     alt: None,
                     spoiler: false,
+                    site_name: None,
+                    author_name: None,
+                    author_avatar_url: None,
                 },
                 &[("😍", 5)],
             ),
@@ -341,12 +356,20 @@ impl MockColaClient {
             let reactions = spec
                 .reactions
                 .iter()
-                .map(|(emoji, count)| Reaction {
-                    emoji: (*emoji).to_string(),
-                    count: *count,
-                    reacted_by_me: false,
-                    custom_emoji_uri: None,
-                    custom_emoji_cid: None,
+                .enumerate()
+                .map(|(r_idx, (emoji, count))| {
+                    let reactors = (0..(*count as usize).min(authors.len()))
+                        .map(|i| authors[(idx + r_idx + i) % authors.len()].did.clone())
+                        .collect();
+                    Reaction {
+                        emoji: (*emoji).to_string(),
+                        count: *count,
+                        reacted_by_me: false,
+                        custom_emoji_uri: None,
+                        custom_emoji_cid: None,
+                        reactors,
+                        bridged_reactors: Vec::new(),
+                    }
                 })
                 .collect();
             let author_did = author.did.clone();
@@ -372,6 +395,7 @@ impl MockColaClient {
                 thread_reply_count: spec.thread_replies,
                 bridged_from: spec.bridged,
                 is_mine: false,
+                placement: None,
             });
         }
         messages
@@ -499,6 +523,7 @@ impl MockColaClient {
             thread_reply_count: 0,
             bridged_from: None,
             is_mine: true,
+            placement: None,
         }
     }
 
@@ -516,7 +541,7 @@ impl MockColaClient {
             id: id.clone(),
             uri: format!("at://{}/social.colibri.beta.message/{id}", author.did),
             channel_id: channel_id.to_string(),
-            author_did,
+            author_did: author_did.clone(),
             author,
             text,
             facets,
@@ -530,12 +555,15 @@ impl MockColaClient {
                 reacted_by_me: false,
                 custom_emoji_uri: None,
                 custom_emoji_cid: None,
+                reactors: vec![author_did],
+                bridged_reactors: Vec::new(),
             }],
             attachment: None,
             attachments: Vec::new(),
             thread_reply_count: 0,
             bridged_from: None,
             is_mine: false,
+            placement: None,
         };
         let event = crate::stream::StreamEvent::MessageCreated { message };
         let mut raw = serde_json::to_vec(&event).expect("serialize stream event");

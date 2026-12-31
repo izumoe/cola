@@ -28,13 +28,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -138,6 +144,7 @@ fun ComposerDock(
     isDark: Boolean,
     onEvent: (HostEvent) -> Unit,
     onPickAttachment: () -> Unit = {},
+    onPickFile: () -> Unit = {},
     onOpenEmojiPicker: () -> Unit = {},
     isEmojiPickerOpen: Boolean = false,
     pendingEmojiInsert: Pair<Long, String>? = null,
@@ -153,7 +160,66 @@ fun ComposerDock(
     var lastSyncedRevision by remember { mutableLongStateOf(composer.draftRevision) }
     var toolbarExpanded by remember { mutableStateOf(initialToolbarExpanded) }
     var lastReportedHeight by remember { mutableFloatStateOf(-1f) }
+    var editingAttachmentIndex by remember { mutableStateOf<Int?>(null) }
+    var editAltDraft by remember { mutableStateOf("") }
+    var editSpoilerDraft by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
     val density = LocalDensity.current
+
+    val editingIdx = editingAttachmentIndex
+    if (editingIdx != null && editingIdx in composer.pendingAttachments.indices) {
+        AlertDialog(
+            onDismissRequest = { editingAttachmentIndex = null },
+            title = { Text("Attachment options") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = editAltDraft,
+                        onValueChange = { editAltDraft = it.take(1000) },
+                        label = { Text("Alt text") },
+                        placeholder = { Text("Describe this image or video") },
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Mark as spoiler",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Switch(
+                            checked = editSpoilerDraft,
+                            onCheckedChange = { editSpoilerDraft = it },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEvent(
+                            HostEvent.AttachmentUpdated(
+                                index = editingIdx,
+                                alt = editAltDraft.trim(),
+                                spoiler = editSpoilerDraft,
+                            ),
+                        )
+                        editingAttachmentIndex = null
+                    },
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingAttachmentIndex = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     LaunchedEffect(composer.draftRevision) {
         if (composer.draftRevision != lastSyncedRevision) {
@@ -527,6 +593,11 @@ fun ComposerDock(
                         itemsIndexed(composer.pendingAttachments) { index, att ->
                             PendingAttachmentChip(
                                 attachment = att,
+                                onEdit = {
+                                    editAltDraft = att.alt
+                                    editSpoilerDraft = att.spoiler
+                                    editingAttachmentIndex = index
+                                },
                                 onRemove = { onEvent(HostEvent.AttachmentRemoved(index = index)) },
                             )
                         }
@@ -621,24 +692,47 @@ fun ComposerDock(
                     verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = composer.enabled && !isEditing, onClick = onPickAttachment),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_phosphor_plus),
-                                contentDescription = "Add attachment",
-                                tint = if (composer.enabled && !isEditing) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    Box {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = composer.enabled && !isEditing) {
+                                    showAttachMenu = true
                                 },
-                                modifier = Modifier.size(18.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_phosphor_plus),
+                                    contentDescription = "Add attachment",
+                                    tint = if (composer.enabled && !isEditing) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Photos & Videos") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    onPickAttachment()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Files & Audio") },
+                                onClick = {
+                                    showAttachMenu = false
+                                    onPickFile()
+                                },
                             )
                         }
                     }
@@ -653,7 +747,9 @@ fun ComposerDock(
                         if (tfv.text.isEmpty()) {
                             Text(
                                 text = if (isEditing) "Edit message…" else composer.placeholder,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSurface.copy(
+                                    alpha = if (isDark) 0.62f else 0.58f,
+                                ),
                                 fontSize = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -706,15 +802,17 @@ fun ComposerDock(
                             .clickable(enabled = composer.enabled) { toolbarExpanded = !toolbarExpanded },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_phosphor_text_b),
-                                contentDescription = if (toolbarExpanded) "Hide formatting tools" else "Show formatting tools",
-                                tint = if (toolbarExpanded) {
+                            Text(
+                                text = "Aa",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (toolbarExpanded) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    MaterialTheme.colorScheme.onSurface.copy(
+                                        alpha = if (isDark) 0.76f else 0.68f,
+                                    )
                                 },
-                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -800,8 +898,10 @@ private fun ToolbarIconButton(
 @Composable
 private fun PendingAttachmentChip(
     attachment: ComposerAttachmentModel,
+    onEdit: () -> Unit,
     onRemove: () -> Unit,
 ) {
+    val isVideo = !attachment.isImage && attachment.mimeType.startsWith("video/")
     val thumb = remember(attachment.localPath, attachment.isImage) {
         if (attachment.isImage) {
             val file = File(attachment.localPath)
@@ -816,40 +916,111 @@ private fun PendingAttachmentChip(
     }
 
     Box(modifier = Modifier.padding(top = 2.dp, end = 2.dp)) {
-        if (thumb != null) {
-            Image(
-                bitmap = thumb,
-                contentDescription = attachment.fileName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-            )
-        } else {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.heightIn(min = 44.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 10.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onEdit),
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = attachment.fileName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                )
+            } else if (isVideo) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (attachment.isImage) R.drawable.ic_phosphor_image else R.drawable.ic_phosphor_paperclip,
-                        ),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = attachment.fileName,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(android.R.drawable.ic_media_play),
+                            contentDescription = "Video attachment",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                when {
+                                    attachment.isImage -> R.drawable.ic_phosphor_image
+                                    attachment.mimeType.startsWith("audio/") -> R.drawable.ic_phosphor_speaker_high
+                                    else -> R.drawable.ic_phosphor_paperclip
+                                },
+                            ),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = attachment.fileName,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (attachment.alt.isNotBlank() || attachment.spoiler) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (attachment.alt.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.78f),
+                        ) {
+                            Text(
+                                text = "ALT",
+                                color = Color.White,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (attachment.spoiler) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.error,
+                        ) {
+                            Text(
+                                text = "SPOILER",
+                                color = MaterialTheme.colorScheme.onError,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

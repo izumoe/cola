@@ -93,6 +93,14 @@ sealed class HostEvent {
     data class AttachmentRemoved(val index: Int) : HostEvent()
 
     @Serializable
+    @SerialName("attachment_updated")
+    data class AttachmentUpdated(
+        val index: Int,
+        val alt: String,
+        val spoiler: Boolean,
+    ) : HostEvent()
+
+    @Serializable
     @SerialName("open_edit_profile_sheet")
     data object OpenEditProfileSheet : HostEvent()
 
@@ -161,6 +169,10 @@ sealed class HostEvent {
     data class ReorderSpaces(@SerialName("space_ids") val spaceIds: List<String>) : HostEvent()
 
     @Serializable
+    @SerialName("set_animate_gifs")
+    data class SetAnimateGifs(val enabled: Boolean) : HostEvent()
+
+    @Serializable
     @SerialName("channel_selected")
     data class ChannelSelected(
         @SerialName("space_id") val spaceId: String,
@@ -174,6 +186,26 @@ sealed class HostEvent {
     @Serializable
     @SerialName("open_account_sheet")
     data object OpenAccountSheet : HostEvent()
+
+    @Serializable
+    @SerialName("open_user_profile")
+    data class OpenUserProfile(val did: String) : HostEvent()
+
+    @Serializable
+    @SerialName("open_space_info_sheet")
+    data class OpenSpaceInfoSheet(@SerialName("space_id") val spaceId: String) : HostEvent()
+
+    @Serializable
+    @SerialName("join_space_by_invite")
+    data class JoinSpaceByInvite(val input: String) : HostEvent()
+
+    @Serializable
+    @SerialName("toggle_mute_space")
+    data class ToggleMuteSpace(@SerialName("space_id") val spaceId: String) : HostEvent()
+
+    @Serializable
+    @SerialName("toggle_mute_channel")
+    data class ToggleMuteChannel(@SerialName("channel_id") val channelId: String) : HostEvent()
 
     @Serializable
     @SerialName("open_channel_info_sheet")
@@ -204,6 +236,18 @@ sealed class HostEvent {
         val name: String,
         @SerialName("anchor_message_id") val anchorMessageId: String? = null,
     ) : HostEvent()
+
+    @Serializable
+    @SerialName("toggle_follow_thread")
+    data class ToggleFollowThread(@SerialName("thread_id") val threadId: String) : HostEvent()
+
+    @Serializable
+    @SerialName("load_more_members")
+    data object LoadMoreMembers : HostEvent()
+
+    @Serializable
+    @SerialName("load_more_threads")
+    data class LoadMoreThreads(@SerialName("channel_id") val channelId: String? = null) : HostEvent()
 }
 
 @Serializable
@@ -229,10 +273,37 @@ sealed class SheetAction {
     data class CopyMessageLink(@SerialName("message_id") val messageId: String) : SheetAction()
 
     @Serializable
+    @SerialName("copy_text")
+    data class CopyText(val text: String) : SheetAction()
+
+    @Serializable
+    @SerialName("leave_space")
+    data class LeaveSpace(@SerialName("space_id") val spaceId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("create_space_invite")
+    data class CreateSpaceInvite(@SerialName("space_id") val spaceId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("toggle_mute_space")
+    data class ToggleMuteSpace(@SerialName("space_id") val spaceId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("toggle_mute_channel")
+    data class ToggleMuteChannel(@SerialName("channel_id") val channelId: String) : SheetAction()
+
+    @Serializable
     @SerialName("toggle_reaction")
     data class ToggleReaction(
         @SerialName("message_id") val messageId: String,
         val emoji: String,
+    ) : SheetAction()
+
+    @Serializable
+    @SerialName("inspect_reactions")
+    data class InspectReactions(
+        @SerialName("message_id") val messageId: String,
+        @SerialName("initial_emoji") val initialEmoji: String? = null,
     ) : SheetAction()
 
     @Serializable
@@ -245,6 +316,28 @@ sealed class SheetAction {
         @SerialName("message_id") val messageId: String,
         val name: String,
     ) : SheetAction()
+
+    @Serializable
+    @SerialName("toggle_follow_thread")
+    data class ToggleFollowThread(@SerialName("thread_id") val threadId: String) : SheetAction()
+
+    @Serializable
+    @SerialName("set_thread_closed")
+    data class SetThreadClosed(
+        @SerialName("thread_id") val threadId: String,
+        val closed: Boolean,
+    ) : SheetAction()
+
+    @Serializable
+    @SerialName("set_thread_locked")
+    data class SetThreadLocked(
+        @SerialName("thread_id") val threadId: String,
+        val locked: Boolean,
+    ) : SheetAction()
+
+    @Serializable
+    @SerialName("delete_thread")
+    data class DeleteThread(@SerialName("thread_id") val threadId: String) : SheetAction()
 
     @Serializable
     @SerialName("toggle_follow_emoji_pack")
@@ -385,6 +478,8 @@ sealed class SheetPayload {
         val topic: String,
         @SerialName("member_count") val memberCount: Int,
         @SerialName("connection_label") val connectionLabel: String,
+        val thread: ThreadSummaryModel? = null,
+        @SerialName("is_muted") val isMuted: Boolean = false,
     ) : SheetPayload()
 
     @Serializable
@@ -442,6 +537,54 @@ sealed class SheetPayload {
         @SerialName("is_updating") val isUpdating: Boolean = false,
         val error: String? = null,
         @SerialName("web_url") val webUrl: String? = null,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("message_reactions")
+    data class MessageReactions(
+        @SerialName("message_id") val messageId: String,
+        @SerialName("initial_emoji") val initialEmoji: String? = null,
+        val reactions: List<ReactionGroupModel> = emptyList(),
+        @SerialName("is_loading") val isLoading: Boolean = false,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("user_profile")
+    data class UserProfile(
+        val did: String,
+        @SerialName("display_name") val displayName: String,
+        val handle: String,
+        @SerialName("avatar_url") val avatarUrl: String? = null,
+        @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+        val description: String = "",
+        val pronouns: String = "",
+        @SerialName("accent_color") val accentColor: String? = null,
+        @SerialName("banner_color") val bannerColor: String? = null,
+        @SerialName("online_state") val onlineState: String = "offline",
+        @SerialName("status_text") val statusText: String = "",
+        @SerialName("status_emoji") val statusEmoji: String = "",
+        @SerialName("is_bot") val isBot: Boolean = false,
+        @SerialName("is_loading") val isLoading: Boolean = false,
+    ) : SheetPayload()
+
+    @Serializable
+    @SerialName("space_info")
+    data class SpaceInfo(
+        @SerialName("space_id") val spaceId: String,
+        val name: String,
+        val handle: String = "",
+        val description: String = "",
+        @SerialName("member_count") val memberCount: Int = 0,
+        @SerialName("icon_url") val iconUrl: String? = null,
+        @SerialName("icon_local_path") val iconLocalPath: String? = null,
+        @SerialName("banner_url") val bannerUrl: String? = null,
+        @SerialName("banner_local_path") val bannerLocalPath: String? = null,
+        @SerialName("invite_url") val inviteUrl: String? = null,
+        @SerialName("is_creating_invite") val isCreatingInvite: Boolean = false,
+        @SerialName("is_leaving") val isLeaving: Boolean = false,
+        val error: String? = null,
+        @SerialName("can_leave") val canLeave: Boolean = true,
+        @SerialName("is_muted") val isMuted: Boolean = false,
     ) : SheetPayload()
 }
 
@@ -516,6 +659,12 @@ data class SpaceSummaryModel(
     @SerialName("member_count") val memberCount: Int,
     @SerialName("icon_url") val iconUrl: String? = null,
     @SerialName("icon_local_path") val iconLocalPath: String? = null,
+    val description: String = "",
+    @SerialName("banner_url") val bannerUrl: String? = null,
+    @SerialName("banner_local_path") val bannerLocalPath: String? = null,
+    @SerialName("has_unread") val hasUnread: Boolean = false,
+    @SerialName("unread_mentions") val unreadMentions: Int = 0,
+    @SerialName("is_muted") val isMuted: Boolean = false,
 )
 
 @Serializable
@@ -530,6 +679,9 @@ data class ChannelSummaryModel(
     @SerialName("category_name") val categoryName: String? = null,
     @SerialName("category_order") val categoryOrder: Int = 0,
     val position: Int = 0,
+    @SerialName("has_unread") val hasUnread: Boolean = false,
+    @SerialName("unread_mentions") val unreadMentions: Int = 0,
+    @SerialName("is_muted") val isMuted: Boolean = false,
 )
 
 @Serializable
@@ -543,6 +695,9 @@ data class ThreadSummaryModel(
     @SerialName("is_closed") val isClosed: Boolean = false,
     @SerialName("is_locked") val isLocked: Boolean = false,
     @SerialName("can_post") val canPost: Boolean = true,
+    @SerialName("can_close") val canClose: Boolean = false,
+    @SerialName("can_lock") val canLock: Boolean = false,
+    @SerialName("can_delete") val canDelete: Boolean = false,
     val following: Boolean = false,
     @SerialName("has_unread") val hasUnread: Boolean = false,
 )
@@ -643,6 +798,8 @@ data class ComposerAttachmentModel(
     @SerialName("mime_type") val mimeType: String,
     @SerialName("is_image") val isImage: Boolean = false,
     @SerialName("byte_size") val byteSize: Long = 0L,
+    val alt: String = "",
+    val spoiler: Boolean = false,
 )
 
 @Serializable
@@ -718,6 +875,29 @@ data class EmojiPackModel(
 )
 
 @Serializable
+data class ReactorModel(
+    val did: String,
+    @SerialName("display_name") val displayName: String,
+    val handle: String = "",
+    val initials: String = "?",
+    @SerialName("avatar_color") val avatarColor: Long = 0x5865F2,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("avatar_local_path") val avatarLocalPath: String? = null,
+    @SerialName("bridged_service") val bridgedService: String? = null,
+)
+
+@Serializable
+data class ReactionGroupModel(
+    val emoji: String,
+    val count: Int,
+    @SerialName("reacted_by_me") val reactedByMe: Boolean = false,
+    @SerialName("custom_emoji_uri") val customEmojiUri: String? = null,
+    @SerialName("custom_emoji_url") val customEmojiUrl: String? = null,
+    @SerialName("custom_emoji_local_path") val customEmojiLocalPath: String? = null,
+    val reactors: List<ReactorModel> = emptyList(),
+)
+
+@Serializable
 data class ReactionModel(
     val emoji: String,
     val count: Int,
@@ -734,6 +914,9 @@ enum class AttachmentKindModel {
 
     @SerialName("video")
     VIDEO,
+
+    @SerialName("audio")
+    AUDIO,
 
     @SerialName("link")
     LINK,
@@ -756,6 +939,9 @@ data class AttachmentCardModel(
     val width: Int? = null,
     val height: Int? = null,
     val alt: String? = null,
+    @SerialName("site_name") val siteName: String? = null,
+    @SerialName("author_name") val authorName: String? = null,
+    @SerialName("author_avatar_url") val authorAvatarUrl: String? = null,
 )
 
 @Serializable
@@ -814,6 +1000,9 @@ data class FeedItemModel(
     @SerialName("is_mine") val isMine: Boolean = false,
     val edited: Boolean = false,
     @SerialName("grouped_with_prev") val groupedWithPrev: Boolean = false,
+    @SerialName("is_first_unread") val isFirstUnread: Boolean = false,
+    @SerialName("delivery_state") val deliveryState: String = "sent",
+    @SerialName("delivery_error") val deliveryError: String? = null,
 )
 
 @Serializable
@@ -852,6 +1041,13 @@ data class ViewSnapshot(
     @SerialName("is_dark") val isDark: Boolean = true,
     val palette: DynamicPaletteModel? = null,
     @SerialName("is_loading_messages") val isLoadingMessages: Boolean = false,
+    @SerialName("has_more_members") val hasMoreMembers: Boolean = false,
+    @SerialName("is_loading_more_members") val isLoadingMoreMembers: Boolean = false,
+    @SerialName("has_more_threads") val hasMoreThreads: Boolean = false,
+    @SerialName("is_loading_more_threads") val isLoadingMoreThreads: Boolean = false,
+    @SerialName("typing_users") val typingUsers: List<String> = emptyList(),
+    @SerialName("frequent_reactions") val frequentReactions: List<String> = emptyList(),
+    @SerialName("animate_gifs") val animateGifs: Boolean = true,
     @SerialName("feed_banner") val feedBanner: String? = null,
     @SerialName("connection_status") val connectionStatus: ConnectionStatus = ConnectionStatus.OFFLINE,
     val composer: ComposerSnapshot = ComposerSnapshot(),

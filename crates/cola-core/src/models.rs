@@ -51,6 +51,18 @@ pub struct Channel {
     pub position: i32,
 }
 
+/// Per-channel unread status (`social.colibri.beta.channel.defs#unreadStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadStatus {
+    pub channel_id: String,
+    #[serde(default)]
+    pub has_unread: bool,
+    #[serde(default)]
+    pub unread_mentions: u32,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
 /// Reference to the message a thread was opened from (`social.colibri.beta.defs#spaceRecordRef`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadAnchor {
@@ -84,6 +96,12 @@ pub struct ThreadSummary {
     pub is_locked: bool,
     #[serde(default = "default_true")]
     pub can_post: bool,
+    #[serde(default)]
+    pub can_close: bool,
+    #[serde(default)]
+    pub can_lock: bool,
+    #[serde(default)]
+    pub can_delete: bool,
     #[serde(default)]
     pub following: bool,
     #[serde(default)]
@@ -236,6 +254,14 @@ pub struct EmojiLibrary {
     pub followed_emojis: Vec<CustomEmoji>,
 }
 
+/// Someone on another service who reacted through a bridge (`social.colibri.beta.bridge.defs#bridgedReactor`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgedReactor {
+    pub platform: String,
+    pub remote_id: String,
+    pub name: String,
+}
+
 /// Emoji reaction count and whether the active user has reacted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
@@ -246,6 +272,10 @@ pub struct Reaction {
     pub custom_emoji_uri: Option<String>,
     #[serde(default)]
     pub custom_emoji_cid: Option<String>,
+    #[serde(default)]
+    pub reactors: Vec<String>,
+    #[serde(default)]
+    pub bridged_reactors: Vec<BridgedReactor>,
 }
 
 /// Optional rich attachment preview rendered beneath message text.
@@ -268,6 +298,12 @@ pub struct Attachment {
     pub alt: Option<String>,
     #[serde(default)]
     pub spoiler: bool,
+    #[serde(default)]
+    pub site_name: Option<String>,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +311,7 @@ pub struct Attachment {
 pub enum AttachmentKind {
     Image,
     Video,
+    Audio,
     Link,
     Code,
     File,
@@ -351,6 +388,8 @@ pub struct Message {
     pub bridged_from: Option<BridgeAttribution>,
     /// True for messages authored by the active user.
     pub is_mine: bool,
+    #[serde(default)]
+    pub placement: Option<String>,
 }
 
 impl Message {
@@ -372,6 +411,8 @@ impl Message {
                 reacted_by_me: true,
                 custom_emoji_uri: None,
                 custom_emoji_cid: None,
+                reactors: Vec::new(),
+                bridged_reactors: Vec::new(),
             });
         }
     }
@@ -404,6 +445,8 @@ impl Message {
                 reacted_by_me: true,
                 custom_emoji_uri: custom_emoji.map(|(u, _)| u.to_string()),
                 custom_emoji_cid: custom_emoji.and_then(|(_, c)| c.map(str::to_string)),
+                reactors: Vec::new(),
+                bridged_reactors: Vec::new(),
             });
         }
     }

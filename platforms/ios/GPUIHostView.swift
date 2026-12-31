@@ -47,6 +47,15 @@ final class GPUIContainerViewController: UIViewController, UIGestureRecognizerDe
         pan.delaysTouchesEnded = false
         pan.delegate = self
         view.addGestureRecognizer(pan)
+
+        let touchTracker = UILongPressGestureRecognizer(target: self, action: #selector(handleTouchState(_:)))
+        touchTracker.minimumPressDuration = 0
+        touchTracker.allowableMovement = .greatestFiniteMagnitude
+        touchTracker.cancelsTouchesInView = false
+        touchTracker.delaysTouchesBegan = false
+        touchTracker.delaysTouchesEnded = false
+        touchTracker.delegate = self
+        view.addGestureRecognizer(touchTracker)
     }
 
     deinit {
@@ -134,6 +143,18 @@ final class GPUIContainerViewController: UIViewController, UIGestureRecognizerDe
         let wantsMore = gpui_ios_request_frame(gpuiWindow)
         if !wantsMore {
             displayLink?.isPaused = true
+        }
+    }
+
+    @objc private func handleTouchState(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            cola_ios_set_feed_touch_down(true)
+        case .ended, .cancelled, .failed:
+            cola_ios_set_feed_touch_down(false)
+            resumeDisplayLink()
+        default:
+            break
         }
     }
 

@@ -208,6 +208,9 @@ struct SpaceSummaryModel: Codable, Equatable, Identifiable {
     let description: String
     let bannerUrl: String?
     let bannerLocalPath: String?
+    let hasUnread: Bool
+    let unreadMentions: Int
+    let isMuted: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, initials, description
@@ -217,6 +220,9 @@ struct SpaceSummaryModel: Codable, Equatable, Identifiable {
         case iconLocalPath = "icon_local_path"
         case bannerUrl = "banner_url"
         case bannerLocalPath = "banner_local_path"
+        case hasUnread = "has_unread"
+        case unreadMentions = "unread_mentions"
+        case isMuted = "is_muted"
     }
 
     init(
@@ -229,7 +235,10 @@ struct SpaceSummaryModel: Codable, Equatable, Identifiable {
         iconLocalPath: String?,
         description: String = "",
         bannerUrl: String? = nil,
-        bannerLocalPath: String? = nil
+        bannerLocalPath: String? = nil,
+        hasUnread: Bool = false,
+        unreadMentions: Int = 0,
+        isMuted: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -241,6 +250,9 @@ struct SpaceSummaryModel: Codable, Equatable, Identifiable {
         self.description = description
         self.bannerUrl = bannerUrl
         self.bannerLocalPath = bannerLocalPath
+        self.hasUnread = hasUnread
+        self.unreadMentions = unreadMentions
+        self.isMuted = isMuted
     }
 
     init(from decoder: Decoder) throws {
@@ -255,6 +267,9 @@ struct SpaceSummaryModel: Codable, Equatable, Identifiable {
         description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         bannerUrl = try c.decodeIfPresent(String.self, forKey: .bannerUrl)
         bannerLocalPath = try c.decodeIfPresent(String.self, forKey: .bannerLocalPath)
+        hasUnread = try c.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
+        unreadMentions = try c.decodeIfPresent(Int.self, forKey: .unreadMentions) ?? 0
+        isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
     }
 }
 
@@ -269,6 +284,9 @@ struct ChannelSummaryModel: Codable, Equatable, Identifiable {
     let categoryName: String?
     let categoryOrder: Int
     let position: Int
+    let hasUnread: Bool
+    let unreadMentions: Int
+    let isMuted: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, topic, kind, position
@@ -277,6 +295,9 @@ struct ChannelSummaryModel: Codable, Equatable, Identifiable {
         case categoryId = "category_id"
         case categoryName = "category_name"
         case categoryOrder = "category_order"
+        case hasUnread = "has_unread"
+        case unreadMentions = "unread_mentions"
+        case isMuted = "is_muted"
     }
 
     init(
@@ -289,7 +310,10 @@ struct ChannelSummaryModel: Codable, Equatable, Identifiable {
         categoryId: String? = nil,
         categoryName: String? = nil,
         categoryOrder: Int = 0,
-        position: Int = 0
+        position: Int = 0,
+        hasUnread: Bool = false,
+        unreadMentions: Int = 0,
+        isMuted: Bool = false
     ) {
         self.id = id
         self.spaceId = spaceId
@@ -301,6 +325,9 @@ struct ChannelSummaryModel: Codable, Equatable, Identifiable {
         self.categoryName = categoryName
         self.categoryOrder = categoryOrder
         self.position = position
+        self.hasUnread = hasUnread
+        self.unreadMentions = unreadMentions
+        self.isMuted = isMuted
     }
 
     init(from decoder: Decoder) throws {
@@ -315,6 +342,9 @@ struct ChannelSummaryModel: Codable, Equatable, Identifiable {
         categoryName = try c.decodeIfPresent(String.self, forKey: .categoryName)
         categoryOrder = try c.decodeIfPresent(Int.self, forKey: .categoryOrder) ?? 0
         position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 0
+        hasUnread = try c.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
+        unreadMentions = try c.decodeIfPresent(Int.self, forKey: .unreadMentions) ?? 0
+        isMuted = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
     }
 }
 
@@ -465,6 +495,71 @@ struct EmojiPackModel: Codable, Equatable, Identifiable {
     }
 }
 
+struct ReactorModel: Codable, Equatable, Identifiable {
+    let did: String
+    let displayName: String
+    let handle: String
+    let initials: String
+    let avatarColor: UInt32
+    let avatarUrl: String?
+    let avatarLocalPath: String?
+    let bridgedService: String?
+
+    var id: String { did }
+
+    enum CodingKeys: String, CodingKey {
+        case did, handle, initials
+        case displayName = "display_name"
+        case avatarColor = "avatar_color"
+        case avatarUrl = "avatar_url"
+        case avatarLocalPath = "avatar_local_path"
+        case bridgedService = "bridged_service"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        did = try c.decode(String.self, forKey: .did)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
+        initials = try c.decodeIfPresent(String.self, forKey: .initials) ?? "?"
+        avatarColor = try c.decodeIfPresent(UInt32.self, forKey: .avatarColor) ?? 0x5865F2
+        avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+        avatarLocalPath = try c.decodeIfPresent(String.self, forKey: .avatarLocalPath)
+        bridgedService = try c.decodeIfPresent(String.self, forKey: .bridgedService)
+    }
+}
+
+struct ReactionGroupModel: Codable, Equatable, Identifiable {
+    let emoji: String
+    let count: Int
+    let reactedByMe: Bool
+    let customEmojiUri: String?
+    let customEmojiUrl: String?
+    let customEmojiLocalPath: String?
+    let reactors: [ReactorModel]
+
+    var id: String { emoji }
+
+    enum CodingKeys: String, CodingKey {
+        case emoji, count, reactors
+        case reactedByMe = "reacted_by_me"
+        case customEmojiUri = "custom_emoji_uri"
+        case customEmojiUrl = "custom_emoji_url"
+        case customEmojiLocalPath = "custom_emoji_local_path"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        emoji = try c.decode(String.self, forKey: .emoji)
+        count = try c.decode(Int.self, forKey: .count)
+        reactedByMe = try c.decodeIfPresent(Bool.self, forKey: .reactedByMe) ?? false
+        customEmojiUri = try c.decodeIfPresent(String.self, forKey: .customEmojiUri)
+        customEmojiUrl = try c.decodeIfPresent(String.self, forKey: .customEmojiUrl)
+        customEmojiLocalPath = try c.decodeIfPresent(String.self, forKey: .customEmojiLocalPath)
+        reactors = try c.decodeIfPresent([ReactorModel].self, forKey: .reactors) ?? []
+    }
+}
+
 struct ReactionModel: Codable, Equatable, Identifiable {
     let emoji: String
     let count: Int
@@ -578,6 +673,8 @@ struct ComposerAttachmentModel: Codable, Equatable, Identifiable {
     let mimeType: String
     let isImage: Bool
     let byteSize: UInt64
+    let alt: String
+    let spoiler: Bool
 
     var id: String { localPath }
 
@@ -587,6 +684,36 @@ struct ComposerAttachmentModel: Codable, Equatable, Identifiable {
         case mimeType = "mime_type"
         case isImage = "is_image"
         case byteSize = "byte_size"
+        case alt, spoiler
+    }
+
+    init(
+        localPath: String,
+        fileName: String,
+        mimeType: String,
+        isImage: Bool,
+        byteSize: UInt64,
+        alt: String = "",
+        spoiler: Bool = false
+    ) {
+        self.localPath = localPath
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.isImage = isImage
+        self.byteSize = byteSize
+        self.alt = alt
+        self.spoiler = spoiler
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        localPath = try c.decode(String.self, forKey: .localPath)
+        fileName = try c.decode(String.self, forKey: .fileName)
+        mimeType = try c.decode(String.self, forKey: .mimeType)
+        isImage = try c.decodeIfPresent(Bool.self, forKey: .isImage) ?? false
+        byteSize = try c.decodeIfPresent(UInt64.self, forKey: .byteSize) ?? 0
+        alt = try c.decodeIfPresent(String.self, forKey: .alt) ?? ""
+        spoiler = try c.decodeIfPresent(Bool.self, forKey: .spoiler) ?? false
     }
 }
 
@@ -674,7 +801,9 @@ enum SheetPayload: Codable, Equatable {
         channelName: String,
         topic: String,
         memberCount: Int,
-        connectionLabel: String
+        connectionLabel: String,
+        thread: ThreadSummaryModel?,
+        isMuted: Bool
     )
     case accountProfile(
         displayName: String,
@@ -724,6 +853,45 @@ enum SheetPayload: Codable, Equatable {
         error: String?,
         webUrl: String?
     )
+    case messageReactions(
+        messageId: String,
+        initialEmoji: String?,
+        reactions: [ReactionGroupModel],
+        isLoading: Bool
+    )
+    case userProfile(
+        did: String,
+        displayName: String,
+        handle: String,
+        avatarUrl: String?,
+        avatarLocalPath: String?,
+        description: String,
+        pronouns: String,
+        accentColor: String?,
+        bannerColor: String?,
+        onlineState: String,
+        statusText: String,
+        statusEmoji: String,
+        isBot: Bool,
+        isLoading: Bool
+    )
+    case spaceInfo(
+        spaceId: String,
+        name: String,
+        handle: String,
+        description: String,
+        memberCount: Int,
+        iconUrl: String?,
+        iconLocalPath: String?,
+        bannerUrl: String?,
+        bannerLocalPath: String?,
+        inviteUrl: String?,
+        isCreatingInvite: Bool,
+        isLeaving: Bool,
+        error: String?,
+        canLeave: Bool,
+        isMuted: Bool
+    )
 
     enum CodingKeys: String, CodingKey {
         case type
@@ -744,6 +912,7 @@ enum SheetPayload: Codable, Equatable {
         case topic
         case memberCount = "member_count"
         case connectionLabel = "connection_label"
+        case thread
         case displayName = "display_name"
         case handle, did, description, pronouns
         case avatarUrl = "avatar_url"
@@ -768,6 +937,18 @@ enum SheetPayload: Codable, Equatable {
         case isLoading = "is_loading"
         case isUpdating = "is_updating"
         case webUrl = "web_url"
+        case initialEmoji = "initial_emoji"
+        case isBot = "is_bot"
+        case spaceId = "space_id"
+        case iconUrl = "icon_url"
+        case iconLocalPath = "icon_local_path"
+        case bannerUrl = "banner_url"
+        case bannerLocalPath = "banner_local_path"
+        case inviteUrl = "invite_url"
+        case isCreatingInvite = "is_creating_invite"
+        case isLeaving = "is_leaving"
+        case canLeave = "can_leave"
+        case isMuted = "is_muted"
     }
 
     init(from decoder: Decoder) throws {
@@ -840,13 +1021,57 @@ enum SheetPayload: Codable, Equatable {
                 error: try c.decodeIfPresent(String.self, forKey: .error),
                 webUrl: try c.decodeIfPresent(String.self, forKey: .webUrl)
             )
+        case "message_reactions":
+            self = .messageReactions(
+                messageId: try c.decode(String.self, forKey: .messageId),
+                initialEmoji: try c.decodeIfPresent(String.self, forKey: .initialEmoji),
+                reactions: try c.decodeIfPresent([ReactionGroupModel].self, forKey: .reactions) ?? [],
+                isLoading: try c.decodeIfPresent(Bool.self, forKey: .isLoading) ?? false
+            )
+        case "user_profile":
+            self = .userProfile(
+                did: try c.decode(String.self, forKey: .did),
+                displayName: try c.decode(String.self, forKey: .displayName),
+                handle: try c.decode(String.self, forKey: .handle),
+                avatarUrl: try c.decodeIfPresent(String.self, forKey: .avatarUrl),
+                avatarLocalPath: try c.decodeIfPresent(String.self, forKey: .avatarLocalPath),
+                description: try c.decodeIfPresent(String.self, forKey: .description) ?? "",
+                pronouns: try c.decodeIfPresent(String.self, forKey: .pronouns) ?? "",
+                accentColor: try c.decodeIfPresent(String.self, forKey: .accentColor),
+                bannerColor: try c.decodeIfPresent(String.self, forKey: .bannerColor),
+                onlineState: try c.decodeIfPresent(String.self, forKey: .onlineState) ?? "offline",
+                statusText: try c.decodeIfPresent(String.self, forKey: .statusText) ?? "",
+                statusEmoji: try c.decodeIfPresent(String.self, forKey: .statusEmoji) ?? "",
+                isBot: try c.decodeIfPresent(Bool.self, forKey: .isBot) ?? false,
+                isLoading: try c.decodeIfPresent(Bool.self, forKey: .isLoading) ?? false
+            )
+        case "space_info":
+            self = .spaceInfo(
+                spaceId: try c.decode(String.self, forKey: .spaceId),
+                name: try c.decode(String.self, forKey: .name),
+                handle: try c.decodeIfPresent(String.self, forKey: .handle) ?? "",
+                description: try c.decodeIfPresent(String.self, forKey: .description) ?? "",
+                memberCount: try c.decodeIfPresent(Int.self, forKey: .memberCount) ?? 0,
+                iconUrl: try c.decodeIfPresent(String.self, forKey: .iconUrl),
+                iconLocalPath: try c.decodeIfPresent(String.self, forKey: .iconLocalPath),
+                bannerUrl: try c.decodeIfPresent(String.self, forKey: .bannerUrl),
+                bannerLocalPath: try c.decodeIfPresent(String.self, forKey: .bannerLocalPath),
+                inviteUrl: try c.decodeIfPresent(String.self, forKey: .inviteUrl),
+                isCreatingInvite: try c.decodeIfPresent(Bool.self, forKey: .isCreatingInvite) ?? false,
+                isLeaving: try c.decodeIfPresent(Bool.self, forKey: .isLeaving) ?? false,
+                error: try c.decodeIfPresent(String.self, forKey: .error),
+                canLeave: try c.decodeIfPresent(Bool.self, forKey: .canLeave) ?? true,
+                isMuted: try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+            )
         default:
             self = .channelInfo(
                 spaceName: try c.decode(String.self, forKey: .spaceName),
                 channelName: try c.decode(String.self, forKey: .channelName),
                 topic: try c.decode(String.self, forKey: .topic),
                 memberCount: try c.decode(Int.self, forKey: .memberCount),
-                connectionLabel: try c.decode(String.self, forKey: .connectionLabel)
+                connectionLabel: try c.decode(String.self, forKey: .connectionLabel),
+                thread: try c.decodeIfPresent(ThreadSummaryModel.self, forKey: .thread),
+                isMuted: try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
             )
         }
     }
@@ -869,13 +1094,15 @@ enum SheetPayload: Codable, Equatable {
             try c.encodeIfPresent(bridgedSource, forKey: .bridgedSource)
             try c.encode(isMine, forKey: .isMine)
             try c.encode(edited, forKey: .edited)
-        case let .channelInfo(spaceName, channelName, topic, memberCount, connectionLabel):
+        case let .channelInfo(spaceName, channelName, topic, memberCount, connectionLabel, thread, isMuted):
             try c.encode("channel_info", forKey: .type)
             try c.encode(spaceName, forKey: .spaceName)
             try c.encode(channelName, forKey: .channelName)
             try c.encode(topic, forKey: .topic)
             try c.encode(memberCount, forKey: .memberCount)
             try c.encode(connectionLabel, forKey: .connectionLabel)
+            try c.encodeIfPresent(thread, forKey: .thread)
+            try c.encode(isMuted, forKey: .isMuted)
         case let .accountProfile(displayName, handle, did, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, syncBluesky, onlineState, statusText, statusEmoji, canEdit, pdsUrl, appviewUrl, authMethodLabel):
             try c.encode("account_profile", forKey: .type)
             try c.encode(displayName, forKey: .displayName)
@@ -924,6 +1151,45 @@ enum SheetPayload: Codable, Equatable {
             try c.encode(isUpdating, forKey: .isUpdating)
             try c.encodeIfPresent(error, forKey: .error)
             try c.encodeIfPresent(webUrl, forKey: .webUrl)
+        case let .messageReactions(messageId, initialEmoji, reactions, isLoading):
+            try c.encode("message_reactions", forKey: .type)
+            try c.encode(messageId, forKey: .messageId)
+            try c.encodeIfPresent(initialEmoji, forKey: .initialEmoji)
+            try c.encode(reactions, forKey: .reactions)
+            try c.encode(isLoading, forKey: .isLoading)
+        case let .userProfile(did, displayName, handle, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, onlineState, statusText, statusEmoji, isBot, isLoading):
+            try c.encode("user_profile", forKey: .type)
+            try c.encode(did, forKey: .did)
+            try c.encode(displayName, forKey: .displayName)
+            try c.encode(handle, forKey: .handle)
+            try c.encodeIfPresent(avatarUrl, forKey: .avatarUrl)
+            try c.encodeIfPresent(avatarLocalPath, forKey: .avatarLocalPath)
+            try c.encode(description, forKey: .description)
+            try c.encode(pronouns, forKey: .pronouns)
+            try c.encodeIfPresent(accentColor, forKey: .accentColor)
+            try c.encodeIfPresent(bannerColor, forKey: .bannerColor)
+            try c.encode(onlineState, forKey: .onlineState)
+            try c.encode(statusText, forKey: .statusText)
+            try c.encode(statusEmoji, forKey: .statusEmoji)
+            try c.encode(isBot, forKey: .isBot)
+            try c.encode(isLoading, forKey: .isLoading)
+        case let .spaceInfo(spaceId, name, handle, description, memberCount, iconUrl, iconLocalPath, bannerUrl, bannerLocalPath, inviteUrl, isCreatingInvite, isLeaving, error, canLeave, isMuted):
+            try c.encode("space_info", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(name, forKey: .name)
+            try c.encode(handle, forKey: .handle)
+            try c.encode(description, forKey: .description)
+            try c.encode(memberCount, forKey: .memberCount)
+            try c.encodeIfPresent(iconUrl, forKey: .iconUrl)
+            try c.encodeIfPresent(iconLocalPath, forKey: .iconLocalPath)
+            try c.encodeIfPresent(bannerUrl, forKey: .bannerUrl)
+            try c.encodeIfPresent(bannerLocalPath, forKey: .bannerLocalPath)
+            try c.encodeIfPresent(inviteUrl, forKey: .inviteUrl)
+            try c.encode(isCreatingInvite, forKey: .isCreatingInvite)
+            try c.encode(isLeaving, forKey: .isLeaving)
+            try c.encodeIfPresent(error, forKey: .error)
+            try c.encode(canLeave, forKey: .canLeave)
+            try c.encode(isMuted, forKey: .isMuted)
         }
     }
 }
@@ -944,6 +1210,9 @@ struct ThreadSummaryModel: Codable, Identifiable, Equatable {
     let isClosed: Bool
     let isLocked: Bool
     let canPost: Bool
+    let canClose: Bool
+    let canLock: Bool
+    let canDelete: Bool
     let following: Bool
     let hasUnread: Bool
 
@@ -956,6 +1225,9 @@ struct ThreadSummaryModel: Codable, Identifiable, Equatable {
         case isClosed = "is_closed"
         case isLocked = "is_locked"
         case canPost = "can_post"
+        case canClose = "can_close"
+        case canLock = "can_lock"
+        case canDelete = "can_delete"
         case hasUnread = "has_unread"
     }
 
@@ -969,6 +1241,9 @@ struct ThreadSummaryModel: Codable, Identifiable, Equatable {
         isClosed: Bool = false,
         isLocked: Bool = false,
         canPost: Bool = true,
+        canClose: Bool = false,
+        canLock: Bool = false,
+        canDelete: Bool = false,
         following: Bool = false,
         hasUnread: Bool = false
     ) {
@@ -981,6 +1256,9 @@ struct ThreadSummaryModel: Codable, Identifiable, Equatable {
         self.isClosed = isClosed
         self.isLocked = isLocked
         self.canPost = canPost
+        self.canClose = canClose
+        self.canLock = canLock
+        self.canDelete = canDelete
         self.following = following
         self.hasUnread = hasUnread
     }
@@ -996,6 +1274,9 @@ struct ThreadSummaryModel: Codable, Identifiable, Equatable {
         isClosed = try c.decodeIfPresent(Bool.self, forKey: .isClosed) ?? false
         isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
         canPost = try c.decodeIfPresent(Bool.self, forKey: .canPost) ?? true
+        canClose = try c.decodeIfPresent(Bool.self, forKey: .canClose) ?? false
+        canLock = try c.decodeIfPresent(Bool.self, forKey: .canLock) ?? false
+        canDelete = try c.decodeIfPresent(Bool.self, forKey: .canDelete) ?? false
         following = try c.decodeIfPresent(Bool.self, forKey: .following) ?? false
         hasUnread = try c.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
     }
@@ -1022,6 +1303,13 @@ struct ViewSnapshot: Codable, Equatable {
     let unreadCount: Int
     let isDark: Bool
     let isLoadingMessages: Bool
+    let hasMoreMembers: Bool
+    let isLoadingMoreMembers: Bool
+    let hasMoreThreads: Bool
+    let isLoadingMoreThreads: Bool
+    let typingUsers: [String]
+    let frequentReactions: [String]
+    let animateGifs: Bool
     let feedBanner: String?
     let connectionStatus: ConnectionStatus
     let composer: ComposerSnapshot
@@ -1049,6 +1337,13 @@ struct ViewSnapshot: Codable, Equatable {
         unreadCount: 0,
         isDark: true,
         isLoadingMessages: false,
+        hasMoreMembers: false,
+        isLoadingMoreMembers: false,
+        hasMoreThreads: false,
+        isLoadingMoreThreads: false,
+        typingUsers: [],
+        frequentReactions: [],
+        animateGifs: true,
         feedBanner: nil,
         connectionStatus: .offline,
         composer: .default,
@@ -1072,6 +1367,13 @@ struct ViewSnapshot: Codable, Equatable {
         case unreadCount = "unread_count"
         case isDark = "is_dark"
         case isLoadingMessages = "is_loading_messages"
+        case hasMoreMembers = "has_more_members"
+        case isLoadingMoreMembers = "is_loading_more_members"
+        case hasMoreThreads = "has_more_threads"
+        case isLoadingMoreThreads = "is_loading_more_threads"
+        case typingUsers = "typing_users"
+        case frequentReactions = "frequent_reactions"
+        case animateGifs = "animate_gifs"
         case feedBanner = "feed_banner"
         case connectionStatus = "connection_status"
         case activeSheet = "active_sheet"
@@ -1099,6 +1401,13 @@ struct ViewSnapshot: Codable, Equatable {
         unreadCount: Int,
         isDark: Bool,
         isLoadingMessages: Bool,
+        hasMoreMembers: Bool = false,
+        isLoadingMoreMembers: Bool = false,
+        hasMoreThreads: Bool = false,
+        isLoadingMoreThreads: Bool = false,
+        typingUsers: [String] = [],
+        frequentReactions: [String] = [],
+        animateGifs: Bool = true,
         feedBanner: String?,
         connectionStatus: ConnectionStatus,
         composer: ComposerSnapshot,
@@ -1125,6 +1434,13 @@ struct ViewSnapshot: Codable, Equatable {
         self.unreadCount = unreadCount
         self.isDark = isDark
         self.isLoadingMessages = isLoadingMessages
+        self.hasMoreMembers = hasMoreMembers
+        self.isLoadingMoreMembers = isLoadingMoreMembers
+        self.hasMoreThreads = hasMoreThreads
+        self.isLoadingMoreThreads = isLoadingMoreThreads
+        self.typingUsers = typingUsers
+        self.frequentReactions = frequentReactions
+        self.animateGifs = animateGifs
         self.feedBanner = feedBanner
         self.connectionStatus = connectionStatus
         self.composer = composer
@@ -1154,6 +1470,13 @@ struct ViewSnapshot: Codable, Equatable {
         unreadCount = try c.decode(Int.self, forKey: .unreadCount)
         isDark = try c.decode(Bool.self, forKey: .isDark)
         isLoadingMessages = try c.decode(Bool.self, forKey: .isLoadingMessages)
+        hasMoreMembers = try c.decodeIfPresent(Bool.self, forKey: .hasMoreMembers) ?? false
+        isLoadingMoreMembers = try c.decodeIfPresent(Bool.self, forKey: .isLoadingMoreMembers) ?? false
+        hasMoreThreads = try c.decodeIfPresent(Bool.self, forKey: .hasMoreThreads) ?? false
+        isLoadingMoreThreads = try c.decodeIfPresent(Bool.self, forKey: .isLoadingMoreThreads) ?? false
+        typingUsers = try c.decodeIfPresent([String].self, forKey: .typingUsers) ?? []
+        frequentReactions = try c.decodeIfPresent([String].self, forKey: .frequentReactions) ?? []
+        animateGifs = try c.decodeIfPresent(Bool.self, forKey: .animateGifs) ?? true
         feedBanner = try c.decodeIfPresent(String.self, forKey: .feedBanner)
         connectionStatus = try c.decode(ConnectionStatus.self, forKey: .connectionStatus)
         composer = try c.decode(ComposerSnapshot.self, forKey: .composer)
@@ -1279,9 +1602,19 @@ enum SheetAction: Encodable {
     case deleteMessage(messageId: String)
     case copyMessageText(messageId: String)
     case copyMessageLink(messageId: String)
+    case copyText(text: String)
+    case leaveSpace(spaceId: String)
+    case createSpaceInvite(spaceId: String)
+    case toggleMuteSpace(spaceId: String)
+    case toggleMuteChannel(channelId: String)
     case toggleReaction(messageId: String, emoji: String)
+    case inspectReactions(messageId: String, initialEmoji: String?)
     case openThread(threadId: String)
     case createThreadFromMessage(messageId: String, name: String)
+    case toggleFollowThread(threadId: String)
+    case setThreadClosed(threadId: String, closed: Bool)
+    case setThreadLocked(threadId: String, locked: Bool)
+    case deleteThread(threadId: String)
     case toggleFollowEmojiPack(packUri: String)
     case insertEmojiIntoComposer(shortcode: String)
     case openExternalUrl(url: String)
@@ -1296,11 +1629,14 @@ enum SheetAction: Encodable {
         case type
         case messageId = "message_id"
         case threadId = "thread_id"
-        case name
+        case initialEmoji = "initial_emoji"
+        case name, closed, locked, text
         case emoji
         case packUri = "pack_uri"
         case shortcode
         case url
+        case spaceId = "space_id"
+        case channelId = "channel_id"
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1321,10 +1657,29 @@ enum SheetAction: Encodable {
         case let .copyMessageLink(messageId):
             try c.encode("copy_message_link", forKey: .type)
             try c.encode(messageId, forKey: .messageId)
+        case let .copyText(text):
+            try c.encode("copy_text", forKey: .type)
+            try c.encode(text, forKey: .text)
+        case let .leaveSpace(spaceId):
+            try c.encode("leave_space", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+        case let .createSpaceInvite(spaceId):
+            try c.encode("create_space_invite", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+        case let .toggleMuteSpace(spaceId):
+            try c.encode("toggle_mute_space", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+        case let .toggleMuteChannel(channelId):
+            try c.encode("toggle_mute_channel", forKey: .type)
+            try c.encode(channelId, forKey: .channelId)
         case let .toggleReaction(messageId, emoji):
             try c.encode("toggle_reaction", forKey: .type)
             try c.encode(messageId, forKey: .messageId)
             try c.encode(emoji, forKey: .emoji)
+        case let .inspectReactions(messageId, initialEmoji):
+            try c.encode("inspect_reactions", forKey: .type)
+            try c.encode(messageId, forKey: .messageId)
+            try c.encodeIfPresent(initialEmoji, forKey: .initialEmoji)
         case let .openThread(threadId):
             try c.encode("open_thread", forKey: .type)
             try c.encode(threadId, forKey: .threadId)
@@ -1332,6 +1687,20 @@ enum SheetAction: Encodable {
             try c.encode("create_thread_from_message", forKey: .type)
             try c.encode(messageId, forKey: .messageId)
             try c.encode(name, forKey: .name)
+        case let .toggleFollowThread(threadId):
+            try c.encode("toggle_follow_thread", forKey: .type)
+            try c.encode(threadId, forKey: .threadId)
+        case let .setThreadClosed(threadId, closed):
+            try c.encode("set_thread_closed", forKey: .type)
+            try c.encode(threadId, forKey: .threadId)
+            try c.encode(closed, forKey: .closed)
+        case let .setThreadLocked(threadId, locked):
+            try c.encode("set_thread_locked", forKey: .type)
+            try c.encode(threadId, forKey: .threadId)
+            try c.encode(locked, forKey: .locked)
+        case let .deleteThread(threadId):
+            try c.encode("delete_thread", forKey: .type)
+            try c.encode(threadId, forKey: .threadId)
         case let .toggleFollowEmojiPack(packUri):
             try c.encode("toggle_follow_emoji_pack", forKey: .type)
             try c.encode(packUri, forKey: .packUri)
@@ -1366,6 +1735,7 @@ enum HostEvent: Encodable {
     case editCleared
     case attachmentAdded(localPath: String, fileName: String, mimeType: String)
     case attachmentRemoved(index: Int)
+    case attachmentUpdated(index: Int, alt: String, spoiler: Bool)
     case openEditProfileSheet
     case saveProfile(
         displayName: String,
@@ -1399,14 +1769,23 @@ enum HostEvent: Encodable {
     case channelSelected(spaceId: String, channelId: String)
     case refreshChannel
     case openAccountSheet
+    case openUserProfile(did: String)
+    case openSpaceInfoSheet(spaceId: String)
+    case joinSpaceByInvite(input: String)
+    case toggleMuteSpace(spaceId: String)
+    case toggleMuteChannel(channelId: String)
     case openChannelInfoSheet
     case openEmojiPackSheet(ownerDid: String, packRkey: String)
     case threadSelected(spaceId: String, threadId: String)
     case closeThread
     case createThread(channelId: String, name: String, anchorMessageId: String?)
+    case toggleFollowThread(threadId: String)
+    case loadMoreMembers
+    case loadMoreThreads(channelId: String?)
+    case setAnimateGifs(enabled: Bool)
 
     enum CodingKeys: String, CodingKey {
-        case type, id, top, bottom, left, right, height, text, action, handle, url, identifier, index, description, pronouns, name
+        case type, id, top, bottom, left, right, height, text, action, handle, url, identifier, index, description, pronouns, name, did
         case localPath = "local_path"
         case fileName = "file_name"
         case mimeType = "mime_type"
@@ -1432,6 +1811,7 @@ enum HostEvent: Encodable {
         case channelId = "channel_id"
         case threadId = "thread_id"
         case anchorMessageId = "anchor_message_id"
+        case input, alt, spoiler, enabled
         case ownerDid = "owner_did"
         case packRkey = "pack_rkey"
     }
@@ -1468,6 +1848,11 @@ enum HostEvent: Encodable {
         case let .attachmentRemoved(index):
             try c.encode("attachment_removed", forKey: .type)
             try c.encode(index, forKey: .index)
+        case let .attachmentUpdated(index, alt, spoiler):
+            try c.encode("attachment_updated", forKey: .type)
+            try c.encode(index, forKey: .index)
+            try c.encode(alt, forKey: .alt)
+            try c.encode(spoiler, forKey: .spoiler)
         case .openEditProfileSheet:
             try c.encode("open_edit_profile_sheet", forKey: .type)
         case let .saveProfile(displayName, description, pronouns, syncBluesky, accentColor, bannerColor, avatarLocalPath, clearAvatar, onlineState, statusText, statusEmoji):
@@ -1543,6 +1928,21 @@ enum HostEvent: Encodable {
             try c.encode("refresh_channel", forKey: .type)
         case .openAccountSheet:
             try c.encode("open_account_sheet", forKey: .type)
+        case let .openUserProfile(did):
+            try c.encode("open_user_profile", forKey: .type)
+            try c.encode(did, forKey: .did)
+        case let .openSpaceInfoSheet(spaceId):
+            try c.encode("open_space_info_sheet", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+        case let .joinSpaceByInvite(input):
+            try c.encode("join_space_by_invite", forKey: .type)
+            try c.encode(input, forKey: .input)
+        case let .toggleMuteSpace(spaceId):
+            try c.encode("toggle_mute_space", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+        case let .toggleMuteChannel(channelId):
+            try c.encode("toggle_mute_channel", forKey: .type)
+            try c.encode(channelId, forKey: .channelId)
         case .openChannelInfoSheet:
             try c.encode("open_channel_info_sheet", forKey: .type)
         case let .openEmojiPackSheet(ownerDid, packRkey):
@@ -1560,6 +1960,17 @@ enum HostEvent: Encodable {
             try c.encode(channelId, forKey: .channelId)
             try c.encode(name, forKey: .name)
             try c.encodeIfPresent(anchorMessageId, forKey: .anchorMessageId)
+        case let .toggleFollowThread(threadId):
+            try c.encode("toggle_follow_thread", forKey: .type)
+            try c.encode(threadId, forKey: .threadId)
+        case .loadMoreMembers:
+            try c.encode("load_more_members", forKey: .type)
+        case let .loadMoreThreads(channelId):
+            try c.encode("load_more_threads", forKey: .type)
+            try c.encodeIfPresent(channelId, forKey: .channelId)
+        case let .setAnimateGifs(enabled):
+            try c.encode("set_animate_gifs", forKey: .type)
+            try c.encode(enabled, forKey: .enabled)
         }
     }
 }

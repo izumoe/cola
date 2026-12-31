@@ -52,6 +52,7 @@ pub struct ResolvedIdentity {
 }
 
 /// Install the `ring` crypto provider for `rustls 0.23` once per process.
+#[allow(deprecated)]
 pub fn install_tls_provider() {
     TLS_INIT.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -496,6 +497,7 @@ pub fn unix_secs_to_local(unix_secs: i64) -> LocalDateTime {
         tm_gmtoff: 0,
         tm_zone: std::ptr::null(),
     };
+    #[allow(irrefutable_let_patterns)]
     let Ok(time_t) = TimeT::try_from(unix_secs) else {
         return LocalDateTime {
             year: 1970,
@@ -556,6 +558,25 @@ fn month_abbrev(month: u32) -> &'static str {
     }
 }
 
+fn format_day_label(curr_local: LocalDateTime, now_local: LocalDateTime) -> String {
+    let now_day = days_from_civil(now_local.year, now_local.month, now_local.day);
+    let curr_day = days_from_civil(curr_local.year, curr_local.month, curr_local.day);
+    if curr_day == now_day {
+        "Today".to_string()
+    } else if now_day - curr_day == 1 {
+        "Yesterday".to_string()
+    } else if curr_local.year == now_local.year {
+        format!("{} {}", month_abbrev(curr_local.month), curr_local.day)
+    } else {
+        format!(
+            "{} {}, {}",
+            month_abbrev(curr_local.month),
+            curr_local.day,
+            curr_local.year
+        )
+    }
+}
+
 /// Determine a centered feed separator label between two consecutive messages using local date/time.
 pub fn format_separator_between_local(
     prev_secs: i64,
@@ -567,30 +588,16 @@ pub fn format_separator_between_local(
     if (prev_local.year, prev_local.month, prev_local.day)
         != (curr_local.year, curr_local.month, curr_local.day)
     {
-        let now_day = days_from_civil(now_local.year, now_local.month, now_local.day);
-        let curr_day = days_from_civil(curr_local.year, curr_local.month, curr_local.day);
-        if curr_day == now_day {
-            return Some("Today".to_string());
-        } else if now_day - curr_day == 1 {
-            return Some("Yesterday".to_string());
-        } else if curr_local.year == now_local.year {
-            return Some(format!(
-                "{} {}",
-                month_abbrev(curr_local.month),
-                curr_local.day
-            ));
-        } else {
-            return Some(format!(
-                "{} {}, {}",
-                month_abbrev(curr_local.month),
-                curr_local.day,
-                curr_local.year
-            ));
-        }
+        return Some(format_day_label(curr_local, now_local));
     }
 
     if curr_secs - prev_secs >= 7_200 {
-        return Some(format!("{:02}:{:02}", curr_local.hour, curr_local.minute));
+        return Some(format!(
+            "{}, {:02}:{:02}",
+            format_day_label(curr_local, now_local),
+            curr_local.hour,
+            curr_local.minute
+        ));
     }
 
     None

@@ -47,7 +47,6 @@ url = "2.5"
 jni = "0.22"
 ndk = { version = "0.9", features = ["nativewindow"] }
 android_logger = "0.15"
-objc2 = "0.6"
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -24,6 +24,7 @@ struct NavigationShell: View {
     @State private var drawerDragOffset: CGFloat = 0
     @State private var isDraggingDrawer = false
     @State private var showComposerEmojiDrawer = false
+    @State private var isEmojiSearchFocused = false
     @State private var observedKeyboardHeight: CGFloat = 0
     @State private var reactionPickerTarget: IosReactionPickerTarget? = nil
     @State private var pendingEmojiInsert: (UInt64, String)? = nil
@@ -32,6 +33,7 @@ struct NavigationShell: View {
     @AppStorage("cola.edgeSwipeDrawer") private var edgeSwipeDrawer = true
     @AppStorage("cola.hapticsEnabled") private var hapticsEnabled = true
     @AppStorage("cola.showChannelTopics") private var showChannelTopics = false
+    @AppStorage("cola.animateGifs") private var animateGifs = true
 
     var body: some View {
         let snapshot = bridge.snapshot
@@ -62,7 +64,10 @@ struct NavigationShell: View {
                         )
                         sharedBottomDock(snapshot: snapshot, progress: progress)
                     }
-                    .onAppear { reportSafeAreas(geo.safeAreaInsets) }
+                    .onAppear {
+                        reportSafeAreas(geo.safeAreaInsets)
+                        bridge.dispatch(.setAnimateGifs(enabled: animateGifs))
+                    }
                     .onChange(of: geo.safeAreaInsets) { _, insets in reportSafeAreas(insets) }
                     .onChange(of: showComposerEmojiDrawer) { _, open in
                         let drawerHeight = observedKeyboardHeight > 120 ? observedKeyboardHeight : 340
@@ -103,6 +108,7 @@ struct NavigationShell: View {
                         onDismiss: { reactionPickerTarget = nil }
                     )
                     .presentationDetents([.large])
+                    .presentationBackground(ColaTheme.surface(isDark: snapshot.isDark))
                 }
                 .sheet(
                     item: Binding(
@@ -117,6 +123,14 @@ struct NavigationShell: View {
                     SheetDetailView(
                         sheet: sheet,
                         customEmojis: snapshot.customEmojis,
+                        frequentReactions: snapshot.frequentReactions,
+                        activeChannelId: snapshot.activeParentChannelId ?? snapshot.activeChannelId,
+                        threads: snapshot.threads,
+                        members: snapshot.members,
+                        hasMoreThreads: snapshot.hasMoreThreads,
+                        isLoadingMoreThreads: snapshot.isLoadingMoreThreads,
+                        hasMoreMembers: snapshot.hasMoreMembers,
+                        isLoadingMoreMembers: snapshot.isLoadingMoreMembers,
                         isInThread: snapshot.activeThread != nil,
                         onOpenReactionPicker: { msgId in
                             reactionPickerTarget = IosReactionPickerTarget(sheetId: sheet.id, messageId: msgId)
@@ -133,13 +147,14 @@ struct NavigationShell: View {
                         {
                             if case let .messageDetail(_, _, _, _, _, _, _, _, threadId, _, _, isMine, _) = sheet.payload {
                                 let hasThreadRow = threadId != nil || snapshot.activeThread == nil
-                                return [.height((isMine ? 394 : 294) + (hasThreadRow ? 50 : 0))]
+                                return [.height((isMine ? 444 : 344) + (hasThreadRow ? 50 : 0))]
                             }
                             return sheet.detent == .large ? [.large] : [.medium, .large]
                         }()
                     )
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(28)
+                    .presentationBackground(ColaTheme.surface(isDark: snapshot.isDark))
                 }
                 .fullScreenCover(item: $bridge.activeVideo) { target in
                     NativeVideoPlayerSheet(target: target) {
@@ -192,6 +207,14 @@ struct NavigationShell: View {
                     onSelectThread: { spaceId, threadId in
                         bridge.dispatch(.threadSelected(spaceId: spaceId, threadId: threadId))
                         setDrawer(open: false)
+                    },
+                    onOpenSpaceInfo: { spaceId in
+                        setDrawer(open: false)
+                        bridge.dispatch(.openSpaceInfoSheet(spaceId: spaceId))
+                    },
+                    onJoinSpaceByInvite: { input in
+                        setDrawer(open: false)
+                        bridge.dispatch(.joinSpaceByInvite(input: input))
                     }
                 )
             case .profile:
@@ -385,6 +408,36 @@ struct NavigationShell: View {
 
         VStack(spacing: 0) {
             Spacer(minLength: 0)
+            if !snapshot.typingUsers.isEmpty && !isNavbarMode {
+                let typingLabel: String = {
+                    if snapshot.typingUsers.count == 1 {
+                        return "\(snapshot.typingUsers[0]) is typing…"
+                    } else if snapshot.typingUsers.count == 2 {
+                        return "\(snapshot.typingUsers[0]) and \(snapshot.typingUsers[1]) are typing…"
+                    } else {
+                        return "\(snapshot.typingUsers[0]) and \(snapshot.typingUsers.count - 1) others are typing…"
+                    }
+                }()
+                Text(typingLabel)
+                    .font(.cola(.caption2))
+                    .foregroundStyle(Color.primary.opacity(snapshot.isDark ? 0.72 : 0.65))
+                    .lineLimit(1)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: ColaTheme.canvas(isDark: snapshot.isDark).opacity(0.94), location: 0.45),
+                                .init(color: ColaTheme.canvas(isDark: snapshot.isDark), location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
             sharedBottomBarRow(
                 snapshot: snapshot,
                 progress: progress,
@@ -401,6 +454,9 @@ struct NavigationShell: View {
                     emojiPacks: snapshot.emojiPacks,
                     customEmojis: snapshot.customEmojis,
                     isDocked: true,
+                    onSearchFocusChanged: { focused in
+                        isEmojiSearchFocused = focused
+                    },
                     onPickUnicode: { glyph in
                         emojiInsertSeq += 1
                         pendingEmojiInsert = (emojiInsertSeq, glyph)
@@ -411,6 +467,7 @@ struct NavigationShell: View {
                     },
                     onInspectPack: { pack in
                         if let rkey = pack.packRkey, !pack.ownerDid.isEmpty, !rkey.isEmpty {
+                            isEmojiSearchFocused = false
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
                                 showComposerEmojiDrawer = false
                             }
@@ -418,12 +475,13 @@ struct NavigationShell: View {
                         }
                     },
                     onDismiss: {
+                        isEmojiSearchFocused = false
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
                             showComposerEmojiDrawer = false
                         }
                     }
                 )
-                .frame(height: emojiDrawerHeight)
+                .frame(height: isEmojiSearchFocused ? min(emojiDrawerHeight, 220) : emojiDrawerHeight)
                 .background(
                     ColaTheme.surface(isDark: snapshot.isDark)
                         .ignoresSafeArea(edges: .bottom)
@@ -446,7 +504,7 @@ struct NavigationShell: View {
         navbarOpacity: Double,
         isNavbarMode: Bool
     ) -> some View {
-        let content = HStack(spacing: isNavbarMode ? 10 : 0) {
+        let content = HStack(spacing: isNavbarMode ? 12 : 0) {
             ZStack {
                 ComposerDock(
                     composer: snapshot.composer,
@@ -457,10 +515,12 @@ struct NavigationShell: View {
                     isDark: snapshot.isDark,
                     onOpenEmojiPicker: {
                         if showComposerEmojiDrawer {
+                            isEmojiSearchFocused = false
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
                                 showComposerEmojiDrawer = false
                             }
                         } else {
+                            isEmojiSearchFocused = false
                             dismissKeyboard()
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
                                 showComposerEmojiDrawer = true
@@ -473,9 +533,11 @@ struct NavigationShell: View {
                     onKeyboardHeightChanged: { height in
                         if height > 120 {
                             observedKeyboardHeight = height
-                            if showComposerEmojiDrawer {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
-                                    showComposerEmojiDrawer = false
+                            DispatchQueue.main.async {
+                                if showComposerEmojiDrawer && !isEmojiSearchFocused {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                                        showComposerEmojiDrawer = false
+                                    }
                                 }
                             }
                         }
@@ -515,7 +577,7 @@ struct NavigationShell: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.82), value: isNavbarMode)
 
         if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 28) {
+            GlassEffectContainer(spacing: 4) {
                 content
             }
         } else {
@@ -527,7 +589,7 @@ struct NavigationShell: View {
     private func drawerTabBar(snapshot: ViewSnapshot) -> some View {
         HStack(spacing: 4) {
             drawerTabButton(tab: .spaces, label: "Spaces") {
-                PhosphorIcon(name: "ic_phosphor_hash", size: 16)
+                PhosphorIcon(name: "ic_phosphor_hash", size: 17)
             }
             drawerTabButton(tab: .profile, label: "Profile") {
                 ZStack(alignment: .bottomTrailing) {
@@ -535,8 +597,8 @@ struct NavigationShell: View {
                         initials: String((snapshot.auth.displayName ?? "U").prefix(1)).uppercased(),
                         remoteUrl: snapshot.auth.avatarUrl,
                         localPath: snapshot.auth.avatarLocalPath,
-                        size: 20,
-                        cornerRadius: 10,
+                        size: 22,
+                        cornerRadius: 11,
                         background: ColaTheme.accent
                     )
                     Circle()
@@ -545,7 +607,7 @@ struct NavigationShell: View {
                 }
             }
             drawerTabButton(tab: .settings, label: "Settings") {
-                PhosphorIcon(name: "ic_phosphor_gear_six", size: 16)
+                PhosphorIcon(name: "ic_phosphor_gear_six", size: 17)
             }
         }
         .padding(.horizontal, 6)
@@ -570,12 +632,14 @@ struct NavigationShell: View {
             HStack(spacing: 6) {
                 icon()
                 Text(label)
-                    .font(.cola(.caption, weight: selected ? .semibold : .medium))
+                    .font(.cola(size: 14.5, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(selected ? ColaTheme.accent : .primary.opacity(0.75))
             .frame(maxWidth: .infinity)
             .frame(height: 38)
+            .contentShape(Capsule())
             .background {
                 if selected {
                     if #available(iOS 26.0, *) {
@@ -671,16 +735,17 @@ struct NavigationShell: View {
             // eased canvas tint wash so dark/light theme still blends into the chrome
             LinearGradient(
                 stops: [
-                    .init(color: base.opacity(0.92), location: 0.0),
-                    .init(color: base.opacity(0.68), location: 0.32),
-                    .init(color: base.opacity(0.28), location: 0.65),
+                    .init(color: base, location: 0.0),
+                    .init(color: base.opacity(0.98), location: 0.48),
+                    .init(color: base.opacity(0.76), location: 0.70),
+                    .init(color: base.opacity(0.28), location: 0.88),
                     .init(color: .clear, location: 1.0),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
         }
-        .frame(height: 116)
+        .frame(height: 124)
         .allowsHitTesting(false)
     }
 
@@ -718,22 +783,43 @@ struct NavigationShell: View {
             }
             Button { bridge.dispatch(.openChannelInfoSheet) } label: {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(snapshot.connectionStatus == .connected ? Color.green : Color.orange)
-                        .frame(width: 8, height: 8)
+                    if snapshot.connectionStatus != .connected {
+                        Circle()
+                            .fill(snapshot.connectionStatus == .offline ? Color.red : Color.orange)
+                            .frame(width: 8, height: 8)
+                    }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(isInThread ? snapshot.channelName : "#\(snapshot.channelName)")
                             .font(.cola(.subheadline, weight: .semibold))
                             .lineLimit(1)
                         Text(subtitle)
                             .font(.cola(.caption2))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.primary.opacity(snapshot.isDark ? 0.72 : 0.66))
                             .lineLimit(1)
                     }
                 }
             }
             .buttonStyle(.plain)
             Spacer()
+            if let activeThread = snapshot.activeThread {
+                Button {
+                    bridge.dispatch(.toggleFollowThread(threadId: activeThread.id))
+                } label: {
+                    Text(activeThread.following ? "Following" : "Follow")
+                        .font(.cola(.caption, weight: .semibold))
+                        .foregroundStyle(activeThread.following ? Color.primary : Color.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            Capsule().fill(
+                                activeThread.following
+                                    ? Color.primary.opacity(0.12)
+                                    : ColaTheme.accent
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -755,6 +841,14 @@ struct NavigationShell: View {
 private struct SheetDetailView: View {
     let sheet: ActiveSheetSnapshot
     var customEmojis: [CustomEmojiModel] = []
+    var frequentReactions: [String] = []
+    var activeChannelId: String = ""
+    var threads: [ThreadSummaryModel] = []
+    var members: [MemberSummaryModel] = []
+    var hasMoreThreads: Bool = false
+    var isLoadingMoreThreads: Bool = false
+    var hasMoreMembers: Bool = false
+    var isLoadingMoreMembers: Bool = false
     var isInThread: Bool = false
     var onOpenReactionPicker: (String) -> Void = { _ in }
     let onEvent: (HostEvent) -> Void
@@ -775,6 +869,7 @@ private struct SheetDetailView: View {
                     previewText: body,
                     reactions: reactions,
                     customEmojis: customEmojis,
+                    frequentReactions: frequentReactions,
                     bridgedSource: bridgedSource,
                     isMine: isMine,
                     edited: edited,
@@ -784,17 +879,24 @@ private struct SheetDetailView: View {
                     onOpenReactionPicker: { onOpenReactionPicker(messageId) },
                     onAction: onAction
                 )
-            case let .channelInfo(spaceName, channelName, topic, memberCount, connectionLabel):
-                Text("#\(channelName)").font(.cola(.title2, weight: .bold))
-                Text("\(spaceName) · \(memberCount) members")
-                    .font(.cola(.caption))
-                    .foregroundStyle(.secondary)
-                Text(topic).font(.cola(.body))
-                Text("Status: \(connectionLabel)").font(.cola(.caption)).foregroundStyle(.tint)
-                HStack {
-                    Button("Refresh") { onAction(.refreshChannel) }.buttonStyle(.bordered)
-                    Button("Done") { onAction(.close) }.buttonStyle(.borderedProminent)
-                }
+            case let .channelInfo(spaceName, channelName, topic, memberCount, _, thread, isMuted):
+                ChannelInfoSheetView(
+                    spaceName: spaceName,
+                    channelName: channelName,
+                    topic: topic,
+                    memberCount: memberCount,
+                    thread: thread,
+                    channelId: activeChannelId,
+                    threads: threads,
+                    members: members,
+                    hasMoreThreads: hasMoreThreads,
+                    isLoadingMoreThreads: isLoadingMoreThreads,
+                    hasMoreMembers: hasMoreMembers,
+                    isLoadingMoreMembers: isLoadingMoreMembers,
+                    isMuted: isMuted,
+                    onEvent: onEvent,
+                    onAction: onAction
+                )
             case let .accountProfile(displayName, handle, did, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, _, onlineState, statusText, statusEmoji, canEdit, pdsUrl, appviewUrl, authMethodLabel):
                 AccountProfileSheetView(
                     displayName: displayName,
@@ -850,9 +952,53 @@ private struct SheetDetailView: View {
                     webUrl: webUrl,
                     onAction: onAction
                 )
+            case let .messageReactions(_, initialEmoji, reactions, isLoading):
+                MessageReactionsSheetView(
+                    initialEmoji: initialEmoji,
+                    reactions: reactions,
+                    isLoading: isLoading,
+                    onEvent: onEvent
+                )
+            case let .userProfile(did, displayName, handle, avatarUrl, avatarLocalPath, description, pronouns, accentColor, bannerColor, onlineState, statusText, statusEmoji, isBot, isLoading):
+                UserProfileSheetView(
+                    did: did,
+                    displayName: displayName,
+                    handle: handle,
+                    avatarUrl: avatarUrl,
+                    avatarLocalPath: avatarLocalPath,
+                    descriptionText: description,
+                    pronouns: pronouns,
+                    accentColor: accentColor,
+                    bannerColor: bannerColor,
+                    onlineState: onlineState,
+                    statusText: statusText,
+                    statusEmoji: statusEmoji,
+                    isBot: isBot,
+                    isLoading: isLoading,
+                    onAction: onAction
+                )
+            case let .spaceInfo(spaceId, name, handle, description, memberCount, iconUrl, iconLocalPath, bannerUrl, bannerLocalPath, inviteUrl, isCreatingInvite, isLeaving, error, canLeave, isMuted):
+                SpaceInfoSheetView(
+                    spaceId: spaceId,
+                    name: name,
+                    handle: handle,
+                    descriptionText: description,
+                    memberCount: memberCount,
+                    iconUrl: iconUrl,
+                    iconLocalPath: iconLocalPath,
+                    bannerUrl: bannerUrl,
+                    bannerLocalPath: bannerLocalPath,
+                    inviteUrl: inviteUrl,
+                    isCreatingInvite: isCreatingInvite,
+                    isLeaving: isLeaving,
+                    error: error,
+                    canLeave: canLeave,
+                    isMuted: isMuted,
+                    onAction: onAction
+                )
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(20)
     }
 }

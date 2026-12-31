@@ -13,7 +13,6 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 cola-core.workspace = true
 cola-state.workspace = true
 cola-ui-models.workspace = true
-gpui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true

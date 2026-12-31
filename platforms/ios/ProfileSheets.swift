@@ -52,7 +52,7 @@ private let bannerSwatches: [String] = [
     "#9A3412", "#141416", "#1C1C1F", "#0F4C81", "#1B4332", "#5A189A", "#7F1D1D",
 ]
 
-private let quickReactions: [String] = ["🔥", "❤️", "👍", "😂", "🎉", "👀", "⚡"]
+private let quickReactions: [String] = ["👍", "❤️", "😂", "🔥", "🎉", "👀", "⚡"]
 
 private struct QuickReactionTile: Identifiable {
     let id: String
@@ -75,6 +75,7 @@ struct MessageDetailSheetView: View {
     var previewText: String = ""
     let reactions: [ReactionModel]
     var customEmojis: [CustomEmojiModel] = []
+    var frequentReactions: [String] = []
     let bridgedSource: String?
     let isMine: Bool
     let edited: Bool
@@ -97,44 +98,32 @@ struct MessageDetailSheetView: View {
         var tiles: [QuickReactionTile] = []
         var seen: Set<String> = []
 
-        for rx in reactions {
-            guard seen.insert(rx.emoji).inserted else { continue }
-            let matchedCustom = customEmojis.first(where: { $0.shortcode == rx.emoji })
-            tiles.append(
-                QuickReactionTile(
-                    id: rx.emoji,
-                    emoji: rx.emoji,
-                    customUrl: rx.customEmojiUrl ?? matchedCustom?.imageUrl,
-                    customLocalPath: rx.customEmojiLocalPath ?? matchedCustom?.imageLocalPath,
-                    reactedByMe: rx.reactedByMe
-                )
-            )
-        }
-
-        for em in customEmojis.prefix(6) {
-            guard seen.insert(em.shortcode).inserted else { continue }
-            tiles.append(
-                QuickReactionTile(
-                    id: em.shortcode,
-                    emoji: em.shortcode,
-                    customUrl: em.imageUrl,
-                    customLocalPath: em.imageLocalPath,
-                    reactedByMe: false
-                )
-            )
-        }
-
-        for emoji in quickReactions {
-            guard seen.insert(emoji).inserted else { continue }
+        func appendEmoji(_ emoji: String) {
+            guard !emoji.isEmpty, seen.insert(emoji).inserted else { return }
+            let rx = reactions.first(where: { $0.emoji == emoji })
+            let matchedCustom = customEmojis.first(where: { $0.shortcode == emoji })
             tiles.append(
                 QuickReactionTile(
                     id: emoji,
                     emoji: emoji,
-                    customUrl: nil,
-                    customLocalPath: nil,
-                    reactedByMe: false
+                    customUrl: rx?.customEmojiUrl ?? matchedCustom?.imageUrl,
+                    customLocalPath: rx?.customEmojiLocalPath ?? matchedCustom?.imageLocalPath,
+                    reactedByMe: rx?.reactedByMe ?? false
                 )
             )
+        }
+
+        for emoji in frequentReactions {
+            appendEmoji(emoji)
+        }
+        for emoji in quickReactions {
+            appendEmoji(emoji)
+        }
+        for rx in reactions {
+            appendEmoji(rx.emoji)
+        }
+        for em in customEmojis.prefix(6) {
+            appendEmoji(em.shortcode)
         }
 
         return tiles
@@ -206,8 +195,13 @@ struct MessageDetailSheetView: View {
             }
 
             VStack(spacing: 0) {
+                let totalReactions = reactions.reduce(0) { $0 + $1.count }
                 actionRow(title: "Reply") {
                     onAction(.replyToMessage(messageId: messageId))
+                }
+                Divider().opacity(0.35)
+                actionRow(title: totalReactions > 0 ? "Reactions (\(totalReactions))" : "Reactions") {
+                    onAction(.inspectReactions(messageId: messageId, initialEmoji: nil))
                 }
                 if let threadId {
                     Divider().opacity(0.35)
@@ -1101,3 +1095,803 @@ struct EmojiPackSheetView: View {
     .preferredColorScheme(.dark)
 }
 #endif
+
+struct MessageReactionsSheetView: View {
+    let initialEmoji: String?
+    let reactions: [ReactionGroupModel]
+    let isLoading: Bool
+    var onEvent: (HostEvent) -> Void = { _ in }
+
+    @State private var selectedEmoji: String?
+
+    private var activeGroup: ReactionGroupModel? {
+        if let sel = selectedEmoji, let found = reactions.first(where: { $0.emoji == sel }) {
+            return found
+        }
+        if let initEm = initialEmoji, let found = reactions.first(where: { $0.emoji == initEm }) {
+            return found
+        }
+        return reactions.first
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Reactions")
+                    .font(.cola(.title2, weight: .bold))
+                Spacer()
+                if isLoading {
+                    ProgressView()
+                        .scaleEffect(0.85)
+                }
+            }
+
+            if reactions.isEmpty {
+                Text(isLoading ? "Loading reactions…" : "No reactions yet")
+                    .font(.cola(.body))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 12)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(reactions) { group in
+                            let selected = group.emoji == activeGroup?.emoji
+                            let isCustom = group.customEmojiUri != nil
+                                || (group.emoji.hasPrefix(":") && group.emoji.hasSuffix(":"))
+                            Button {
+                                selectedEmoji = group.emoji
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if isCustom {
+                                        ColaEmojiImageView(
+                                            shortcode: group.emoji,
+                                            remoteUrl: group.customEmojiUrl,
+                                            localPath: group.customEmojiLocalPath,
+                                            size: 18
+                                        )
+                                    } else {
+                                        Text(group.emoji)
+                                            .font(.system(size: 15))
+                                    }
+                                    Text("\(group.count)")
+                                        .font(.cola(.subheadline, weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? ColaTheme.accent : .primary)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(
+                                    Capsule().fill(
+                                        selected
+                                            ? ColaTheme.accent.opacity(0.18)
+                                            : Color.primary.opacity(0.08)
+                                    )
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        selected ? ColaTheme.accent : Color.clear,
+                                        lineWidth: 1.5
+                                    )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        let reactors = activeGroup?.reactors ?? []
+                        if reactors.isEmpty {
+                            Text(isLoading ? "Loading…" : "No reactor details available")
+                                .font(.cola(.caption))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(reactors) { reactor in
+                                Button {
+                                    if reactor.bridgedService == nil && !reactor.did.isEmpty {
+                                        onEvent(.openUserProfile(did: reactor.did))
+                                    }
+                                } label: {
+                                HStack(spacing: 10) {
+                                    ColaAvatarView(
+                                        initials: reactor.initials,
+                                        remoteUrl: reactor.avatarUrl,
+                                        localPath: reactor.avatarLocalPath,
+                                        size: 34,
+                                        cornerRadius: 17,
+                                        background: Color(
+                                            red: Double((reactor.avatarColor >> 16) & 0xFF) / 255.0,
+                                            green: Double((reactor.avatarColor >> 8) & 0xFF) / 255.0,
+                                            blue: Double(reactor.avatarColor & 0xFF) / 255.0
+                                        )
+                                    )
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(reactor.displayName)
+                                            .font(.cola(.body, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if let svc = reactor.bridgedService {
+                                            Text(svc)
+                                                .font(.cola(.caption2))
+                                                .foregroundStyle(.secondary)
+                                        } else if !reactor.handle.isEmpty {
+                                            Text("@\(reactor.handle)")
+                                                .font(.cola(.caption2))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                    if let svc = reactor.bridgedService {
+                                        Text(svc)
+                                            .font(.cola(.caption2, weight: .semibold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                    }
+                                }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onAppear {
+            if selectedEmoji == nil {
+                selectedEmoji = initialEmoji ?? reactions.first?.emoji
+            }
+        }
+    }
+}
+
+private enum ChannelInfoTab: String, CaseIterable, Identifiable {
+    case threads
+    case members
+    var id: String { rawValue }
+}
+
+private func memberPresenceRank(_ onlineState: String) -> Int {
+    switch onlineState.lowercased() {
+    case "online": return 0
+    case "away", "idle": return 1
+    case "dnd", "busy": return 2
+    default: return 3
+    }
+}
+
+private func memberPresenceColor(_ onlineState: String) -> Color {
+    switch onlineState.lowercased() {
+    case "online": return Color(red: 0.14, green: 0.65, blue: 0.35)
+    case "away", "idle": return Color(red: 0.94, green: 0.70, blue: 0.20)
+    case "dnd", "busy": return Color(red: 0.93, green: 0.26, blue: 0.27)
+    default: return Color(red: 0.50, green: 0.52, blue: 0.56)
+    }
+}
+
+struct ChannelInfoSheetView: View {
+    let spaceName: String
+    let channelName: String
+    let topic: String
+    let memberCount: Int
+    let thread: ThreadSummaryModel?
+    let channelId: String
+    let threads: [ThreadSummaryModel]
+    let members: [MemberSummaryModel]
+    var hasMoreThreads: Bool = false
+    var isLoadingMoreThreads: Bool = false
+    var hasMoreMembers: Bool = false
+    var isLoadingMoreMembers: Bool = false
+    var isMuted: Bool = false
+    let onEvent: (HostEvent) -> Void
+    let onAction: (SheetAction) -> Void
+
+    @State private var selectedTab: ChannelInfoTab = .threads
+    @State private var memberQuery = ""
+    @State private var showNewThreadAlert = false
+    @State private var newThreadName = ""
+
+    private var channelThreads: [ThreadSummaryModel] {
+        threads
+            .filter { $0.channelId == channelId }
+            .sorted { a, b in
+                if a.isClosed != b.isClosed { return !a.isClosed }
+                if a.following != b.following { return a.following }
+                if a.hasUnread != b.hasUnread { return a.hasUnread }
+                return a.messageCount > b.messageCount
+            }
+    }
+
+    private var sortedMembers: [MemberSummaryModel] {
+        let q = memberQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return members
+            .filter {
+                q.isEmpty
+                    || $0.displayName.lowercased().contains(q)
+                    || $0.handle.lowercased().contains(q)
+            }
+            .sorted { a, b in
+                let ra = memberPresenceRank(a.onlineState)
+                let rb = memberPresenceRank(b.onlineState)
+                if ra != rb { return ra < rb }
+                return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
+            }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(thread != nil ? channelName : "#\(channelName)")
+                    .font(.cola(.title2, weight: .bold))
+                Text("\(spaceName) · \(memberCount) members")
+                    .font(.cola(.caption))
+                    .foregroundStyle(.secondary)
+                if let thread, (thread.isClosed || thread.isLocked) {
+                    HStack(spacing: 6) {
+                        if thread.isClosed {
+                            Text("Closed")
+                                .font(.cola(.caption2, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.primary.opacity(0.1)))
+                        }
+                        if thread.isLocked {
+                            Text("Locked")
+                                .font(.cola(.caption2, weight: .semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.primary.opacity(0.1)))
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                if !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(topic)
+                        .font(.cola(.subheadline))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                }
+            }
+
+            if let thread {
+                Button {
+                    onAction(.toggleFollowThread(threadId: thread.id))
+                } label: {
+                    Text(thread.following ? "Following" : "Follow thread")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(thread.following ? .secondary : ColaTheme.accent)
+
+                if thread.canClose || thread.canLock {
+                    HStack(spacing: 10) {
+                        if thread.canClose {
+                            Button(thread.isClosed ? "Reopen" : "Close") {
+                                onAction(.setThreadClosed(threadId: thread.id, closed: !thread.isClosed))
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                        }
+                        if thread.canLock {
+                            Button(thread.isLocked ? "Unlock" : "Lock") {
+                                onAction(.setThreadLocked(threadId: thread.id, locked: !thread.isLocked))
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                if thread.canDelete {
+                    Button("Delete thread", role: .destructive) {
+                        onAction(.deleteThread(threadId: thread.id))
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                Button(isMuted ? "Unmute channel" : "Mute channel") {
+                    onAction(.toggleMuteChannel(channelId: channelId))
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+            }
+
+            Picker("Section", selection: $selectedTab) {
+                Text("Threads (\(channelThreads.count))").tag(ChannelInfoTab.threads)
+                Text("Members (\(members.count))").tag(ChannelInfoTab.members)
+            }
+            .pickerStyle(.segmented)
+
+            switch selectedTab {
+            case .threads:
+                if thread == nil {
+                    Button {
+                        newThreadName = ""
+                        showNewThreadAlert = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            PhosphorIcon(name: "ic_phosphor_plus", size: 14)
+                            Text("New thread")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        if channelThreads.isEmpty {
+                            Text("No threads in this channel yet")
+                                .font(.cola(.subheadline))
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 12)
+                        } else {
+                            ForEach(channelThreads) { t in
+                                let isCurrent = thread?.id == t.id
+                                HStack(spacing: 10) {
+                                    Button {
+                                        onAction(.openThread(threadId: t.id))
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(t.name)
+                                                .font(.cola(.body, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            let parts: [String] = {
+                                                var p = [t.messageCount == 1 ? "1 reply" : "\(t.messageCount) replies"]
+                                                if t.isClosed { p.append("Closed") }
+                                                if t.isLocked { p.append("Locked") }
+                                                return p
+                                            }()
+                                            Text(parts.joined(separator: " · "))
+                                                .font(.cola(.caption2))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        onEvent(.toggleFollowThread(threadId: t.id))
+                                    } label: {
+                                        Text(t.following ? "Following" : "Follow")
+                                            .font(.cola(.caption2, weight: .semibold))
+                                            .foregroundStyle(t.following ? Color.primary : Color.secondary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(
+                                                Capsule().fill(
+                                                    t.following
+                                                        ? ColaTheme.accent.opacity(0.2)
+                                                        : Color.primary.opacity(0.08)
+                                                )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(
+                                            isCurrent
+                                                ? ColaTheme.accent.opacity(0.14)
+                                                : Color.primary.opacity(0.06)
+                                        )
+                                )
+                            }
+                            if isLoadingMoreThreads {
+                                HStack {
+                                    Spacer()
+                                    ProgressView()
+                                    Spacer()
+                                }
+                                .padding(.vertical, 8)
+                            } else if hasMoreThreads {
+                                Button {
+                                    onEvent(.loadMoreThreads(channelId: channelId))
+                                } label: {
+                                    Text("Load more threads")
+                                        .font(.cola(.subheadline, weight: .medium))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(ColaTheme.accent)
+                                .onAppear {
+                                    onEvent(.loadMoreThreads(channelId: channelId))
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            case .members:
+                if members.count > 8 {
+                    TextField("Search members", text: $memberQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        if sortedMembers.isEmpty {
+                            Text(members.isEmpty ? "No members loaded" : "No matching members")
+                                .font(.cola(.subheadline))
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 12)
+                        } else {
+                            ForEach(sortedMembers) { member in
+                                Button {
+                                    onEvent(.openUserProfile(did: member.did))
+                                } label: {
+                                HStack(spacing: 10) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        ColaAvatarView(
+                                            initials: member.initials,
+                                            remoteUrl: member.avatarUrl,
+                                            localPath: member.avatarLocalPath,
+                                            size: 34,
+                                            cornerRadius: 17,
+                                            background: Color(
+                                                red: Double((member.avatarColor >> 16) & 0xFF) / 255.0,
+                                                green: Double((member.avatarColor >> 8) & 0xFF) / 255.0,
+                                                blue: Double(member.avatarColor & 0xFF) / 255.0
+                                            )
+                                        )
+                                        Circle()
+                                            .fill(memberPresenceColor(member.onlineState))
+                                            .frame(width: 10, height: 10)
+                                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1.5))
+                                    }
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        HStack(spacing: 6) {
+                                            Text(member.displayName)
+                                                .font(.cola(.body, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            if member.isBot {
+                                                Text("BOT")
+                                                    .font(.cola(size: 9, weight: .bold))
+                                                    .padding(.horizontal, 4)
+                                                    .padding(.vertical, 1)
+                                                    .background(
+                                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                            .fill(Color.primary.opacity(0.12))
+                                                    )
+                                            }
+                                        }
+                                        Text("@\(member.handle)")
+                                            .font(.cola(.caption2))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if isLoadingMoreMembers {
+                                HStack {
+                                    Spacer()
+                                    ProgressView()
+                                    Spacer()
+                                }
+                                .padding(.vertical, 8)
+                            } else if hasMoreMembers {
+                                Button {
+                                    onEvent(.loadMoreMembers)
+                                } label: {
+                                    Text("Load more members")
+                                        .font(.cola(.subheadline, weight: .medium))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(ColaTheme.accent)
+                                .onAppear {
+                                    onEvent(.loadMoreMembers)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .alert("New Thread", isPresented: $showNewThreadAlert) {
+            TextField("Thread name", text: $newThreadName)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") {
+                onEvent(
+                    .createThread(
+                        channelId: channelId,
+                        name: newThreadName.trimmingCharacters(in: .whitespacesAndNewlines),
+                        anchorMessageId: nil
+                    )
+                )
+            }
+        }
+    }
+}
+
+struct UserProfileSheetView: View {
+    let did: String
+    let displayName: String
+    let handle: String
+    let avatarUrl: String?
+    let avatarLocalPath: String?
+    let descriptionText: String
+    let pronouns: String
+    let accentColor: String?
+    let bannerColor: String?
+    let onlineState: String
+    let statusText: String
+    let statusEmoji: String
+    let isBot: Bool
+    let isLoading: Bool
+    let onAction: (SheetAction) -> Void
+
+    private var customStatus: String {
+        [statusEmoji.trimmingCharacters(in: .whitespaces), statusText.trimmingCharacters(in: .whitespaces)]
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    private func colorFromHex(_ hex: String?) -> Color? {
+        guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#")),
+              raw.count == 6,
+              let val = UInt32(raw, radix: 16) else { return nil }
+        return Color(
+            red: Double((val >> 16) & 0xFF) / 255.0,
+            green: Double((val >> 8) & 0xFF) / 255.0,
+            blue: Double(val & 0xFF) / 255.0
+        )
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(colorFromHex(bannerColor) ?? ColaTheme.accent.opacity(0.35))
+                    .frame(height: 72)
+
+                HStack(alignment: .bottom, spacing: 12) {
+                    ZStack(alignment: .bottomTrailing) {
+                        ColaAvatarView(
+                            initials: String(displayName.prefix(2)).uppercased(),
+                            remoteUrl: avatarUrl,
+                            localPath: avatarLocalPath,
+                            size: 64,
+                            cornerRadius: 32,
+                            background: colorFromHex(accentColor) ?? ColaTheme.accent
+                        )
+                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 3))
+                        Circle()
+                            .fill(memberPresenceColor(onlineState))
+                            .frame(width: 16, height: 16)
+                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2.5))
+                    }
+                    if isLoading {
+                        ProgressView()
+                            .padding(.bottom, 8)
+                    }
+                    Spacer()
+                }
+                .padding(.top, -34)
+                .padding(.horizontal, 8)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(displayName)
+                            .font(.cola(.title2, weight: .bold))
+                            .lineLimit(1)
+                        if isBot {
+                            Text("BOT")
+                                .font(.cola(size: 10, weight: .bold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.primary.opacity(0.12))
+                                )
+                        }
+                    }
+
+                    Text(pronouns.isEmpty ? "@\(handle)" : "@\(handle) · \(pronouns)")
+                        .font(.cola(.caption))
+                        .foregroundStyle(.secondary)
+
+                    if !customStatus.isEmpty {
+                        Text(customStatus)
+                            .font(.cola(.caption))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
+                            )
+                    }
+
+                    if !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(descriptionText)
+                            .font(.cola(.body))
+                            .padding(.top, 4)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("Copy handle") {
+                            onAction(.copyText(text: "@\(handle)"))
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                        Button("Copy DID") {
+                            onAction(.copyText(text: did))
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(.top, 8)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+struct SpaceInfoSheetView: View {
+    let spaceId: String
+    let name: String
+    let handle: String
+    let descriptionText: String
+    let memberCount: Int
+    let iconUrl: String?
+    let iconLocalPath: String?
+    let bannerUrl: String?
+    let bannerLocalPath: String?
+    let inviteUrl: String?
+    let isCreatingInvite: Bool
+    let isLeaving: Bool
+    let error: String?
+    let canLeave: Bool
+    var isMuted: Bool = false
+    let onAction: (SheetAction) -> Void
+
+    @State private var confirmLeave = false
+
+    private var initials: String {
+        let parts = name.split(separator: " ").prefix(2)
+        let letters = parts.compactMap { $0.first }.map(String.init).joined()
+        return letters.isEmpty ? "S" : letters.uppercased()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    ColaAvatarView(
+                        initials: initials,
+                        remoteUrl: iconUrl,
+                        localPath: iconLocalPath,
+                        size: 56,
+                        cornerRadius: 16,
+                        background: ColaTheme.accent
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name)
+                            .font(.cola(.title2, weight: .bold))
+                            .lineLimit(1)
+                        let parts: [String] = {
+                            var list: [String] = []
+                            if !handle.isEmpty { list.append("@\(handle)") }
+                            if memberCount > 0 { list.append("\(memberCount) members") }
+                            return list
+                        }()
+                        if !parts.isEmpty {
+                            Text(parts.joined(separator: " · "))
+                                .font(.cola(.caption))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                }
+
+                if !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(descriptionText)
+                        .font(.cola(.subheadline))
+                        .foregroundStyle(.secondary)
+                }
+
+                Button {
+                    onAction(.createSpaceInvite(spaceId: spaceId))
+                } label: {
+                    HStack(spacing: 8) {
+                        if isCreatingInvite {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Creating invite...")
+                        } else {
+                            Text("Create & copy invite link")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(ColaTheme.accent)
+                .disabled(isCreatingInvite || isLeaving)
+
+                if let inviteUrl, !inviteUrl.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(inviteUrl)
+                            .font(.cola(.caption))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("Copy") {
+                            onAction(.copyText(text: inviteUrl))
+                        }
+                        .font(.cola(.caption, weight: .semibold))
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.primary.opacity(0.07))
+                    )
+                }
+
+                if let error, !error.isEmpty {
+                    Text(error)
+                        .font(.cola(.caption))
+                        .foregroundStyle(.red)
+                }
+
+                Button(isMuted ? "Unmute Space" : "Mute Space") {
+                    onAction(.toggleMuteSpace(spaceId: spaceId))
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+                .disabled(isLeaving || isCreatingInvite)
+
+                if canLeave {
+                    Button(role: .destructive) {
+                        confirmLeave = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isLeaving {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Leaving...")
+                            } else {
+                                Text("Leave Space")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isLeaving || isCreatingInvite)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .alert("Leave Space?", isPresented: $confirmLeave) {
+            Button("Cancel", role: .cancel) {}
+            Button("Leave", role: .destructive) {
+                onAction(.leaveSpace(spaceId: spaceId))
+            }
+        } message: {
+            Text("You will leave \(name). You can rejoin later with an invite link.")
+        }
+    }
+}

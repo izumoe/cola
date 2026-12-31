@@ -470,6 +470,41 @@ pub fn parse_composer_text(
             let rest = &src[i..];
             let mut matched = false;
             if allow_nested {
+                if let Some(after_fence) = rest.strip_prefix("```") {
+                    if let Some(nl_rel) = after_fence.find('\n') {
+                        let raw_lang = after_fence[..nl_rel].trim();
+                        let valid_lang = !raw_lang.contains('`')
+                            && !raw_lang.chars().any(char::is_whitespace);
+                        if valid_lang {
+                            let content_start = nl_rel + 1;
+                            let after_header = &after_fence[content_start..];
+                            if let Some(close_rel) = after_header.find("\n```") {
+                                let inner = &after_header[..close_rel];
+                                if !inner.is_empty() {
+                                    let inner_clean = inner.strip_suffix('\r').unwrap_or(inner);
+                                    let out_start = out.len();
+                                    out.push_str(inner_clean);
+                                    let out_end = out.len();
+                                    code_ranges.push((out_start, out_end));
+                                    let lang = if raw_lang.is_empty() {
+                                        None
+                                    } else {
+                                        Some(raw_lang.to_string())
+                                    };
+                                    facets.push(TextFacet {
+                                        byte_start: out_start,
+                                        byte_end: out_end,
+                                        features: vec![FacetFeature::CodeBlock { lang }],
+                                    });
+                                    i += 3 + content_start + close_rel + 4;
+                                    matched = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !matched && allow_nested {
                 for spec in SPECS {
                     if let Some(after_open) = rest.strip_prefix(spec.token) {
                         // Avoid matching single `*` when it's really `**` (already ordered before `*`).

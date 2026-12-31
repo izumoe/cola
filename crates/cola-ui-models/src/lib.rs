@@ -73,6 +73,11 @@ pub enum HostEvent {
     AttachmentRemoved {
         index: usize,
     },
+    AttachmentUpdated {
+        index: usize,
+        alt: String,
+        spoiler: bool,
+    },
     OpenEditProfileSheet,
     SaveProfile {
         display_name: String,
@@ -122,6 +127,21 @@ pub enum HostEvent {
     },
     RefreshChannel,
     OpenAccountSheet,
+    OpenUserProfile {
+        did: String,
+    },
+    OpenSpaceInfoSheet {
+        space_id: String,
+    },
+    JoinSpaceByInvite {
+        input: String,
+    },
+    ToggleMuteSpace {
+        space_id: String,
+    },
+    ToggleMuteChannel {
+        channel_id: String,
+    },
     OpenChannelInfoSheet,
     OpenEmojiPackSheet {
         owner_did: String,
@@ -138,6 +158,17 @@ pub enum HostEvent {
         #[serde(default)]
         anchor_message_id: Option<String>,
     },
+    ToggleFollowThread {
+        thread_id: String,
+    },
+    LoadMoreMembers,
+    LoadMoreThreads {
+        #[serde(default)]
+        channel_id: Option<String>,
+    },
+    SetAnimateGifs {
+        enabled: bool,
+    },
 }
 
 /// Actions dispatched from a native modal sheet back into Rust state.
@@ -149,9 +180,23 @@ pub enum SheetAction {
     DeleteMessage { message_id: String },
     CopyMessageText { message_id: String },
     CopyMessageLink { message_id: String },
+    CopyText { text: String },
+    LeaveSpace { space_id: String },
+    CreateSpaceInvite { space_id: String },
+    ToggleMuteSpace { space_id: String },
+    ToggleMuteChannel { channel_id: String },
     ToggleReaction { message_id: String, emoji: String },
+    InspectReactions {
+        message_id: String,
+        #[serde(default)]
+        initial_emoji: Option<String>,
+    },
     OpenThread { thread_id: String },
     CreateThreadFromMessage { message_id: String, name: String },
+    ToggleFollowThread { thread_id: String },
+    SetThreadClosed { thread_id: String, closed: bool },
+    SetThreadLocked { thread_id: String, locked: bool },
+    DeleteThread { thread_id: String },
     ToggleFollowEmojiPack { pack_uri: String },
     InsertEmojiIntoComposer { shortcode: String },
     OpenExternalUrl { url: String },
@@ -243,6 +288,10 @@ pub enum SheetPayload {
         topic: String,
         member_count: u32,
         connection_label: String,
+        #[serde(default)]
+        thread: Option<ThreadSummaryModel>,
+        #[serde(default)]
+        is_muted: bool,
     },
     AccountProfile {
         display_name: String,
@@ -322,6 +371,69 @@ pub enum SheetPayload {
         error: Option<String>,
         #[serde(default)]
         web_url: Option<String>,
+    },
+    MessageReactions {
+        message_id: String,
+        #[serde(default)]
+        initial_emoji: Option<String>,
+        #[serde(default)]
+        reactions: Vec<ReactionGroupModel>,
+        #[serde(default)]
+        is_loading: bool,
+    },
+    UserProfile {
+        did: String,
+        display_name: String,
+        handle: String,
+        #[serde(default)]
+        avatar_url: Option<String>,
+        #[serde(default)]
+        avatar_local_path: Option<String>,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        pronouns: String,
+        #[serde(default)]
+        accent_color: Option<String>,
+        #[serde(default)]
+        banner_color: Option<String>,
+        #[serde(default = "default_online_state")]
+        online_state: String,
+        #[serde(default)]
+        status_text: String,
+        #[serde(default)]
+        status_emoji: String,
+        #[serde(default)]
+        is_bot: bool,
+        #[serde(default)]
+        is_loading: bool,
+    },
+    SpaceInfo {
+        space_id: String,
+        name: String,
+        handle: String,
+        description: String,
+        member_count: u32,
+        #[serde(default)]
+        icon_url: Option<String>,
+        #[serde(default)]
+        icon_local_path: Option<String>,
+        #[serde(default)]
+        banner_url: Option<String>,
+        #[serde(default)]
+        banner_local_path: Option<String>,
+        #[serde(default)]
+        invite_url: Option<String>,
+        #[serde(default)]
+        is_creating_invite: bool,
+        #[serde(default)]
+        is_leaving: bool,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default = "default_true")]
+        can_leave: bool,
+        #[serde(default)]
+        is_muted: bool,
     },
 }
 
@@ -436,6 +548,12 @@ pub struct SpaceSummaryModel {
     pub banner_url: Option<String>,
     #[serde(default)]
     pub banner_local_path: Option<String>,
+    #[serde(default)]
+    pub has_unread: bool,
+    #[serde(default)]
+    pub unread_mentions: u32,
+    #[serde(default)]
+    pub is_muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,6 +572,12 @@ pub struct ChannelSummaryModel {
     pub category_order: i32,
     #[serde(default)]
     pub position: i32,
+    #[serde(default)]
+    pub has_unread: bool,
+    #[serde(default)]
+    pub unread_mentions: u32,
+    #[serde(default)]
+    pub is_muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +596,12 @@ pub struct ThreadSummaryModel {
     pub is_locked: bool,
     #[serde(default = "default_true")]
     pub can_post: bool,
+    #[serde(default)]
+    pub can_close: bool,
+    #[serde(default)]
+    pub can_lock: bool,
+    #[serde(default)]
+    pub can_delete: bool,
     #[serde(default)]
     pub following: bool,
     #[serde(default)]
@@ -592,6 +722,10 @@ pub struct ComposerAttachmentModel {
     pub is_image: bool,
     #[serde(default)]
     pub byte_size: u64,
+    #[serde(default)]
+    pub alt: String,
+    #[serde(default)]
+    pub spoiler: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,6 +754,8 @@ pub struct ActiveSheetSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorModel {
+    #[serde(default)]
+    pub did: String,
     pub display_name: String,
     pub handle: String,
     pub initials: String,
@@ -681,6 +817,36 @@ pub struct EmojiPackModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactorModel {
+    pub did: String,
+    pub display_name: String,
+    pub handle: String,
+    pub initials: String,
+    pub avatar_color: u32,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_local_path: Option<String>,
+    #[serde(default)]
+    pub bridged_service: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionGroupModel {
+    pub emoji: String,
+    pub count: u32,
+    pub reacted_by_me: bool,
+    #[serde(default)]
+    pub custom_emoji_uri: Option<String>,
+    #[serde(default)]
+    pub custom_emoji_url: Option<String>,
+    #[serde(default)]
+    pub custom_emoji_local_path: Option<String>,
+    #[serde(default)]
+    pub reactors: Vec<ReactorModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReactionModel {
     pub emoji: String,
     pub count: u32,
@@ -698,6 +864,7 @@ pub struct ReactionModel {
 pub enum AttachmentKindModel {
     Image,
     Video,
+    Audio,
     Link,
     Code,
     File,
@@ -721,6 +888,12 @@ pub struct AttachmentCardModel {
     pub alt: Option<String>,
     #[serde(default)]
     pub spoiler: bool,
+    #[serde(default)]
+    pub site_name: Option<String>,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    #[serde(default)]
+    pub author_avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -767,6 +940,8 @@ pub struct RichTextSpanModel {
     #[serde(default)]
     pub mention_kind: Option<MentionKindModel>,
     #[serde(default)]
+    pub mention_did: Option<String>,
+    #[serde(default)]
     pub custom_emoji_uri: Option<String>,
     #[serde(default)]
     pub custom_emoji_url: Option<String>,
@@ -781,6 +956,15 @@ pub struct ReplyQuoteModel {
     pub preview: String,
     #[serde(default)]
     pub author_avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStateModel {
+    #[default]
+    Sent,
+    Sending,
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -809,6 +993,12 @@ pub struct FeedItemModel {
     pub grouped_with_prev: bool,
     #[serde(default)]
     pub separator_label: Option<String>,
+    #[serde(default)]
+    pub is_first_unread: bool,
+    #[serde(default)]
+    pub delivery_state: DeliveryStateModel,
+    #[serde(default)]
+    pub delivery_error: Option<String>,
 }
 
 /// Immutable snapshot published by `cola-state` so native chrome and GPUI stay in sync.
@@ -849,6 +1039,20 @@ pub struct ViewSnapshot {
     pub is_loading_messages: bool,
     #[serde(default)]
     pub has_older_messages: bool,
+    #[serde(default)]
+    pub has_more_members: bool,
+    #[serde(default)]
+    pub is_loading_more_members: bool,
+    #[serde(default)]
+    pub has_more_threads: bool,
+    #[serde(default)]
+    pub is_loading_more_threads: bool,
+    #[serde(default)]
+    pub typing_users: Vec<String>,
+    #[serde(default)]
+    pub frequent_reactions: Vec<String>,
+    #[serde(default = "default_true")]
+    pub animate_gifs: bool,
     pub feed_banner: Option<String>,
     pub connection_status: ConnectionStatus,
     pub composer: ComposerSnapshot,
@@ -997,6 +1201,9 @@ mod tests {
             },
             HostEvent::RefreshChannel,
             HostEvent::OpenAccountSheet,
+            HostEvent::OpenUserProfile {
+                did: "did:plc:alice".into(),
+            },
             HostEvent::OpenChannelInfoSheet,
             HostEvent::OpenEmojiPackSheet {
                 owner_did: "did:plc:h".into(),
@@ -1012,6 +1219,13 @@ mod tests {
                 name: "Side topic".into(),
                 anchor_message_id: Some("tid-1".into()),
             },
+            HostEvent::ToggleFollowThread {
+                thread_id: "thread-1".into(),
+            },
+            HostEvent::LoadMoreMembers,
+            HostEvent::LoadMoreThreads {
+                channel_id: Some("chan-1".into()),
+            },
             HostEvent::SheetActionTriggered {
                 sheet_id: "sheet-1".into(),
                 action: SheetAction::OpenThread {
@@ -1023,6 +1237,45 @@ mod tests {
                 action: SheetAction::CreateThreadFromMessage {
                     message_id: "tid-1".into(),
                     name: "Side topic".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::ToggleFollowThread {
+                    thread_id: "thread-1".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::SetThreadClosed {
+                    thread_id: "thread-1".into(),
+                    closed: true,
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::SetThreadLocked {
+                    thread_id: "thread-1".into(),
+                    locked: false,
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::DeleteThread {
+                    thread_id: "thread-1".into(),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::InspectReactions {
+                    message_id: "tid-1".into(),
+                    initial_emoji: Some("🔥".into()),
+                },
+            },
+            HostEvent::SheetActionTriggered {
+                sheet_id: "sheet-1".into(),
+                action: SheetAction::CopyText {
+                    text: "did:plc:alice".into(),
                 },
             },
             HostEvent::ReplyCleared,
@@ -1094,6 +1347,9 @@ mod tests {
                     description: String::new(),
                     banner_url: None,
                     banner_local_path: None,
+                    has_unread: true,
+                    unread_mentions: 2,
+                    is_muted: false,
                 }],
                 channels: vec![ChannelSummaryModel {
                     id: "chan-1".into(),
@@ -1106,6 +1362,9 @@ mod tests {
                     category_name: Some("General".into()),
                     category_order: 0,
                     position: 0,
+                    has_unread: true,
+                    unread_mentions: 2,
+                    is_muted: false,
                 }],
                 members: vec![MemberSummaryModel {
                     did: "did:plc:alice".into(),
@@ -1141,6 +1400,9 @@ mod tests {
                     is_closed: false,
                     is_locked: false,
                     can_post: true,
+                    can_close: true,
+                    can_lock: false,
+                    can_delete: true,
                     following: true,
                     has_unread: false,
                 }],
@@ -1157,6 +1419,13 @@ mod tests {
                 palette: None,
                 is_loading_messages: false,
                 has_older_messages: false,
+                has_more_members: true,
+                is_loading_more_members: false,
+                has_more_threads: true,
+                is_loading_more_threads: true,
+                typing_users: vec!["Alice".into()],
+                frequent_reactions: vec!["👍".into()],
+                animate_gifs: true,
                 feed_banner: None,
                 connection_status: ConnectionStatus::Connected,
                 composer: ComposerSnapshot {
@@ -1175,6 +1444,8 @@ mod tests {
                         mime_type: "image/png".into(),
                         is_image: true,
                         byte_size: 42,
+                        alt: "sample alt".into(),
+                        spoiler: true,
                     }],
                     max_chars: 2048,
                 },
@@ -1199,6 +1470,7 @@ mod tests {
                 items: vec![FeedItemModel {
                     id: "m1".into(),
                     author: AuthorModel {
+                        did: "did:plc:alice".into(),
                         display_name: "Alice".into(),
                         handle: "alice.bsky.social".into(),
                         initials: "A".into(),
@@ -1228,6 +1500,7 @@ mod tests {
                             subtext: false,
                             link_url: Some("https://colibri.social/docs".into()),
                             mention_kind: None,
+                            mention_did: None,
                             custom_emoji_uri: None,
                             custom_emoji_url: None,
                             custom_emoji_name: None,
@@ -1250,6 +1523,7 @@ mod tests {
                             subtext: false,
                             link_url: None,
                             mention_kind: None,
+                            mention_did: None,
                             custom_emoji_uri: Some("at://did:plc:alice/blue.moji.collection.item/neocat".into()),
                             custom_emoji_url: Some("https://api.colibri.social/blob".into()),
                             custom_emoji_name: Some("neocat".into()),
@@ -1274,6 +1548,9 @@ mod tests {
                     edited: true,
                     grouped_with_prev: true,
                     separator_label: None,
+                    is_first_unread: true,
+                    delivery_state: DeliveryStateModel::Sent,
+                    delivery_error: None,
                 }],
             }),
             actions: vec![

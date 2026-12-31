@@ -228,6 +228,15 @@ pub unsafe extern "system" fn Java_dev_cola_mobile_ColaBridge_nativeOnTouchEvent
         return JNI_FALSE;
     }
 
+    match action & 0xff {
+        0 => cola_gpui::set_feed_touch_down(true),
+        1 | 3 => {
+            cola_gpui::set_feed_touch_down(false);
+            global_store().wake_gpui();
+        }
+        _ => {}
+    }
+
     let consumed = with_unowned_env(env_ptr, |env| {
         let id_arr = JIntArray::from_raw(env, pointer_ids_raw.cast());
         let x_arr = JFloatArray::from_raw(env, xs_raw.cast());
@@ -320,3 +329,9 @@ pub unsafe extern "system" fn Java_dev_cola_mobile_ColaBridge_nativeGetSnapshot(
         Ok(make_jstring(env, &response))
     })
 }
+
+/// Satisfies the `android_main` symbol referenced by `android-activity`'s native glue
+/// (pulled in transitively by `gpui-mobile`). Cola embeds GPUI inside a Compose
+/// `MainActivity` via JNI rather than `NativeActivity`, so this is never invoked.
+#[unsafe(no_mangle)]
+pub extern "C" fn android_main(_app: *mut c_void) {}

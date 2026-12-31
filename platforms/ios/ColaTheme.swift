@@ -31,14 +31,14 @@ enum ColaTheme {
 extension View {
     @ViewBuilder
     func colaGlassCapsule(isDark: Bool) -> some View {
-        let tintColor = ColaTheme.surface(isDark: isDark).opacity(isDark ? 0.78 : 0.70)
+        let tintColor = ColaTheme.surface(isDark: isDark).opacity(isDark ? 0.92 : 0.90)
         if #available(iOS 26.0, *) {
             glassEffect(.regular.tint(tintColor).interactive(), in: .capsule)
         } else {
             background {
                 Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(tintColor.opacity(0.88)))
+                    .fill(.regularMaterial)
+                    .overlay(Capsule().fill(tintColor.opacity(0.94)))
                     .overlay(
                         Capsule()
                             .strokeBorder(ColaTheme.hairline(isDark: isDark), lineWidth: 0.75)
@@ -49,7 +49,7 @@ extension View {
 
     @ViewBuilder
     func colaGlassRoundedRect(isDark: Bool, cornerRadius: CGFloat, interactive: Bool = false) -> some View {
-        let tintColor = ColaTheme.surface(isDark: isDark).opacity(isDark ? 0.78 : 0.70)
+        let tintColor = ColaTheme.surface(isDark: isDark).opacity(isDark ? 0.92 : 0.90)
         if #available(iOS 26.0, *) {
             glassEffect(
                 interactive ? .regular.tint(tintColor).interactive() : .regular.tint(tintColor),
@@ -58,10 +58,10 @@ extension View {
         } else {
             background {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(.regularMaterial)
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(tintColor.opacity(0.88))
+                            .fill(tintColor.opacity(0.94))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

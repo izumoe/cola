@@ -39,9 +39,25 @@ class MainActivity : ComponentActivity() {
     private var pickedAvatarPath by mutableStateOf<String?>(null)
 
     private val attachmentPicker = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
+        ActivityResultContracts.PickMultipleVisualMedia(4),
+    ) { uris ->
+        for (uri in uris) {
+            stageUriToCache(uri) { path, fileName, mimeType ->
+                ColaBridge.dispatch(
+                    HostEvent.AttachmentAdded(
+                        localPath = path,
+                        fileName = fileName,
+                        mimeType = mimeType,
+                    ),
+                )
+            }
+        }
+    }
+
+    private val filePicker = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        for (uri in uris.take(4)) {
             stageUriToCache(uri) { path, fileName, mimeType ->
                 ColaBridge.dispatch(
                     HostEvent.AttachmentAdded(
@@ -86,7 +102,12 @@ class MainActivity : ComponentActivity() {
                 onOpenExternalUrl = ::openExternalUrl,
                 onCopyToClipboard = ::copyToClipboard,
                 onPickAttachment = {
-                    attachmentPicker.launch(arrayOf("image/*", "application/pdf", "text/*"))
+                    attachmentPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                    )
+                },
+                onPickFile = {
+                    filePicker.launch(arrayOf("*/*"))
                 },
                 onPickAvatar = {
                     avatarPicker.launch(

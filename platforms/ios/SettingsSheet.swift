@@ -11,6 +11,7 @@ struct SettingsSheetView: View {
     @AppStorage("cola.edgeSwipeDrawer") private var edgeSwipeDrawer = true
     @AppStorage("cola.hapticsEnabled") private var hapticsEnabled = true
     @AppStorage("cola.showFormattingToolbar") private var showFormattingToolbar = false
+    @AppStorage("cola.animateGifs") private var animateGifs = true
     @State private var cacheSizeBytes: Int64 = 0
 
     var body: some View {
@@ -28,6 +29,10 @@ struct SettingsSheetView: View {
 
                     Toggle("Compact channel list", isOn: $compactChannels)
                     Toggle("Show channel topic in header", isOn: $showChannelTopics)
+                    Toggle("Animate GIFs", isOn: $animateGifs)
+                        .onChange(of: animateGifs) { _, enabled in
+                            onEvent(.setAnimateGifs(enabled: enabled))
+                        }
                 }
 
                 Section("Navigation & Input") {

@@ -8,23 +8,89 @@ use crate::theme::ColaPalette;
 use cola_core::richtext::{parse_colibri_internal_link, ColibriInternalLink};
 use cola_state::{CanvasIntent, ColaStore, MediaFormat};
 use cola_ui_models::{
-    AttachmentCardModel, AttachmentKindModel, FeedItemModel, HapticKind, MentionKindModel,
-    RichTextSpanModel, ScreenPoint, ViewSnapshot,
+    AttachmentCardModel, AttachmentKindModel, DeliveryStateModel, FeedItemModel, HapticKind,
+    MentionKindModel, RichTextSpanModel, ViewSnapshot,
 };
 use gpui::{
     canvas, div, img, list, prelude::*, px, rgb, rgba, svg, App, Context, DispatchPhase, Entity,
     FontStyle, FontWeight, HighlightStyle, Image, ImageFormat, ImageSource, InteractiveText,
-    ListAlignment, ListOffset, ListState, LongPressEvent, MouseButton, MouseDownEvent,
+    ListAlignment, ListOffset, ListState, LongPressEvent, MouseButton,
     MouseUpEvent, ObjectFit, RenderImage, ScrollEvent, SharedString, StrikethroughStyle,
     StyledText, Task, TouchDragEvent, TouchPhase, UnderlineStyle, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+static FEED_TOUCH_TRACKED: AtomicBool = AtomicBool::new(false);
+static FEED_TOUCH_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Track physical finger contact from the native host so post-lift scroll momentum
+/// cannot continue stretching rubber-band overscroll.
+pub fn set_feed_touch_down(down: bool) {
+    FEED_TOUCH_TRACKED.store(true, Ordering::Release);
+    FEED_TOUCH_DOWN.store(down, Ordering::Release);
+}
+
+fn is_physical_touch_down(fallback_phase: TouchPhase) -> bool {
+    if FEED_TOUCH_TRACKED.load(Ordering::Acquire) {
+        FEED_TOUCH_DOWN.load(Ordering::Acquire)
+    } else {
+        !matches!(fallback_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+    }
+}
+
+fn decode_apng_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    use image::AnimationDecoder;
+    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    if !decoder.is_apng().ok()? {
+        return None;
+    }
+    let apng = decoder.apng().ok()?;
+    let mut frames: smallvec::SmallVec<[image::Frame; 1]> = smallvec::SmallVec::new();
+    for frame in apng.into_frames().take(240) {
+        if let Ok(mut frame) = frame {
+            for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            frames.push(frame);
+        }
+    }
+    if frames.len() > 1 {
+        Some(Arc::new(RenderImage::new(frames)))
+    } else {
+        None
+    }
+}
 
 const SWIPE_REPLY_THRESHOLD: f32 = -56.0;
 const SWIPE_REPLY_MAX: f32 = -84.0;
+const PACK_EMBED_MAX_PREVIEWS: usize = 16;
+const OVERSCROLL_RESISTANCE: f32 = 0.55;
+const OVERSCROLL_SPRING_STIFFNESS: f32 = 280.0;
+const OVERSCROLL_SPRING_DAMPING: f32 = 33.5;
+
+fn rubber_band(raw: f32, viewport_h: f32) -> f32 {
+    let h = viewport_h.max(240.0);
+    let abs = raw.abs();
+    let damped = (abs * OVERSCROLL_RESISTANCE * h) / (h + OVERSCROLL_RESISTANCE * abs);
+    damped.copysign(raw)
+}
+
+fn inverse_rubber_band(damped: f32, viewport_h: f32) -> f32 {
+    let h = viewport_h.max(240.0);
+    let abs = damped.abs().min(h * 0.98);
+    let raw = (abs * h) / (OVERSCROLL_RESISTANCE * (h - abs));
+    raw.copysign(damped)
+}
+
+fn momentum_bounce_impulse(dy: f32) -> (f32, f32) {
+    let vel = (dy * 42.0).clamp(-1800.0, 1800.0);
+    let y = (dy * 0.45).clamp(-20.0, 20.0);
+    (y, vel)
+}
 
 struct SwipeReplyState {
     message_id: String,
@@ -49,13 +115,21 @@ pub struct ColaFeedView {
     failed_images: HashSet<String>,
     revealed_spoilers: HashSet<String>,
     requested_invites: HashSet<String>,
+    requested_packs: HashSet<String>,
     pressed_message_id: Option<String>,
+    pending_reaction_tap: Option<(String, String)>,
     press_seq: u64,
     press_clear_task: Option<Task<()>>,
     highlighted_message_id: Option<String>,
     highlight_seq: u64,
     highlight_clear_task: Option<Task<()>>,
     swipe_reply: Option<SwipeReplyState>,
+    overscroll_raw: f32,
+    overscroll_y: f32,
+    overscroll_vel: f32,
+    overscroll_bouncing: bool,
+    overscroll_seq: u64,
+    overscroll_spring_task: Option<Task<()>>,
 }
 
 impl ColaFeedView {
@@ -97,13 +171,21 @@ impl ColaFeedView {
             failed_images: HashSet::new(),
             revealed_spoilers: HashSet::new(),
             requested_invites: HashSet::new(),
+            requested_packs: HashSet::new(),
             pressed_message_id: None,
+            pending_reaction_tap: None,
             press_seq: 0,
             press_clear_task: None,
             highlighted_message_id: None,
             highlight_seq: 0,
             highlight_clear_task: None,
             swipe_reply: None,
+            overscroll_raw: 0.0,
+            overscroll_y: 0.0,
+            overscroll_vel: 0.0,
+            overscroll_bouncing: false,
+            overscroll_seq: 0,
+            overscroll_spring_task: None,
         }
     }
 
@@ -199,6 +281,147 @@ impl ColaFeedView {
         }
     }
 
+    fn reset_overscroll(&mut self) {
+        self.overscroll_seq = self.overscroll_seq.wrapping_add(1);
+        self.overscroll_spring_task = None;
+        self.overscroll_raw = 0.0;
+        self.overscroll_y = 0.0;
+        self.overscroll_vel = 0.0;
+        self.overscroll_bouncing = false;
+    }
+
+    fn handle_overscroll_capture(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        if self.swipe_reply.is_some() {
+            return false;
+        }
+        let delta = event.delta.pixel_delta(px(20.0));
+        let dx = f32::from(delta.x);
+        let dy = f32::from(delta.y);
+        let viewport = self.list_state.viewport_bounds();
+        let viewport_h = f32::from(viewport.size.height);
+        let top = self.list_state.logical_scroll_top();
+        let max_scroll = f32::from(self.list_state.max_offset_for_scrollbar().y);
+        let cur_scroll = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
+        let at_top = (top.item_ix == 0 && f32::from(top.offset_in_item) <= 0.5) || cur_scroll <= 0.5;
+        let item_count = self.list_state.item_count();
+        let at_bottom = item_count == 0
+            || top.item_ix >= item_count
+            || cur_scroll >= max_scroll - 1.0
+            || self
+                .list_state
+                .bounds_for_item(item_count - 1)
+                .is_some_and(|b| b.bottom() <= viewport.bottom() + px(1.0));
+        let touch_down = is_physical_touch_down(event.touch_phase);
+
+        if !touch_down || matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            if self.overscroll_bouncing {
+                return true;
+            }
+            if self.overscroll_y.abs() > 0.25 || self.overscroll_raw.abs() > 0.25 {
+                if self.overscroll_spring_task.is_none() {
+                    self.start_overscroll_spring(cx);
+                }
+                return true;
+            }
+            if !touch_down
+                && event.touch_phase == TouchPhase::Moved
+                && dy.abs() > dx.abs()
+                && ((at_top && dy > 1.5) || (at_bottom && dy < -1.5))
+            {
+                let (y, vel) = momentum_bounce_impulse(dy);
+                self.overscroll_raw = 0.0;
+                self.overscroll_y = y;
+                self.overscroll_vel = vel;
+                self.overscroll_bouncing = true;
+                self.start_overscroll_spring(cx);
+                return true;
+            }
+            return false;
+        }
+
+        self.overscroll_bouncing = false;
+
+        if self.overscroll_raw == 0.0 && self.overscroll_y.abs() > 0.25 {
+            self.overscroll_raw = inverse_rubber_band(self.overscroll_y, viewport_h);
+        }
+
+        if self.overscroll_raw != 0.0 {
+            self.overscroll_seq = self.overscroll_seq.wrapping_add(1);
+            self.overscroll_spring_task = None;
+            self.overscroll_vel = 0.0;
+            let next = self.overscroll_raw + dy;
+            let unwinding_past_zero = (self.overscroll_raw > 0.0 && next <= 0.0 && !at_bottom)
+                || (self.overscroll_raw < 0.0 && next >= 0.0 && !at_top);
+            if unwinding_past_zero {
+                self.overscroll_raw = 0.0;
+                self.overscroll_y = 0.0;
+            } else {
+                self.overscroll_raw = next;
+                self.overscroll_y = rubber_band(next, viewport_h);
+            }
+            cx.notify();
+            return true;
+        }
+
+        if dy.abs() < dx.abs() {
+            return false;
+        }
+        if (at_top && dy > 0.0) || (at_bottom && dy < 0.0) {
+            self.overscroll_seq = self.overscroll_seq.wrapping_add(1);
+            self.overscroll_spring_task = None;
+            self.overscroll_vel = 0.0;
+            self.overscroll_raw = dy;
+            self.overscroll_y = rubber_band(dy, viewport_h);
+            cx.notify();
+            return true;
+        }
+
+        false
+    }
+
+    fn start_overscroll_spring(&mut self, cx: &mut Context<Self>) {
+        self.overscroll_seq = self.overscroll_seq.wrapping_add(1);
+        let seq = self.overscroll_seq;
+        self.overscroll_raw = 0.0;
+        let task = cx.spawn(async move |weak_view, cx| {
+            let mut last = Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let now = Instant::now();
+                let dt = now.duration_since(last).as_secs_f32().clamp(0.001, 0.032);
+                last = now;
+                let keep_going = weak_view
+                    .update(cx, |view, cx| {
+                        if view.overscroll_seq != seq {
+                            return false;
+                        }
+                        let accel = -OVERSCROLL_SPRING_STIFFNESS * view.overscroll_y
+                            - OVERSCROLL_SPRING_DAMPING * view.overscroll_vel;
+                        view.overscroll_vel += accel * dt;
+                        view.overscroll_y += view.overscroll_vel * dt;
+                        if view.overscroll_y.abs() < 0.35 && view.overscroll_vel.abs() < 2.0 {
+                            view.overscroll_y = 0.0;
+                            view.overscroll_vel = 0.0;
+                            view.overscroll_bouncing = false;
+                            view.overscroll_spring_task = None;
+                            cx.notify();
+                            false
+                        } else {
+                            cx.notify();
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        });
+        self.overscroll_spring_task = Some(task);
+    }
+
     fn flash_highlight_message(&mut self, message_id: String, cx: &mut Context<Self>) {
         self.highlight_seq = self.highlight_seq.wrapping_add(1);
         let seq = self.highlight_seq;
@@ -284,6 +507,7 @@ impl ColaFeedView {
     fn clear_pressed_message(&mut self, cx: &mut Context<Self>) {
         self.press_seq = self.press_seq.wrapping_add(1);
         self.press_clear_task = None;
+        self.pending_reaction_tap = None;
         if self.pressed_message_id.take().is_some() {
             cx.notify();
         }
@@ -315,6 +539,12 @@ impl ColaFeedView {
                                 keep.insert(u);
                             }
                         } else if att.kind == AttachmentKindModel::Link {
+                            if let Some(u) = att.preview_url.as_deref() {
+                                keep.insert(u);
+                            }
+                            if let Some(u) = att.author_avatar_url.as_deref() {
+                                keep.insert(u);
+                            }
                             if let Some(ColibriInternalLink::Invite { code, .. }) =
                                 att.url.as_deref().and_then(parse_colibri_internal_link)
                             {
@@ -324,6 +554,18 @@ impl ColaFeedView {
                                     .and_then(|p| p.community_icon_url)
                                 {
                                     invite_icon_keep.insert(u);
+                                }
+                            } else if let Some(ColibriInternalLink::EmojiPack {
+                                owner_did,
+                                pack_rkey,
+                            }) = att.url.as_deref().and_then(parse_colibri_internal_link)
+                            {
+                                if let Some(preview) =
+                                    self.store.emoji_pack_preview(&owner_did, &pack_rkey)
+                                {
+                                    for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                                        invite_icon_keep.insert(u);
+                                    }
                                 }
                             }
                         }
@@ -338,6 +580,12 @@ impl ColaFeedView {
                             keep.insert(u);
                         }
                     } else if att.kind == AttachmentKindModel::Link {
+                        if let Some(u) = att.preview_url.as_deref() {
+                            keep.insert(u);
+                        }
+                        if let Some(u) = att.author_avatar_url.as_deref() {
+                            keep.insert(u);
+                        }
                         if let Some(ColibriInternalLink::Invite { code, .. }) =
                             att.url.as_deref().and_then(parse_colibri_internal_link)
                         {
@@ -347,6 +595,18 @@ impl ColaFeedView {
                                 .and_then(|p| p.community_icon_url)
                             {
                                 invite_icon_keep.insert(u);
+                            }
+                        } else if let Some(ColibriInternalLink::EmojiPack {
+                            owner_did,
+                            pack_rkey,
+                        }) = att.url.as_deref().and_then(parse_colibri_internal_link)
+                        {
+                            if let Some(preview) =
+                                self.store.emoji_pack_preview(&owner_did, &pack_rkey)
+                            {
+                                for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                                    invite_icon_keep.insert(u);
+                                }
                             }
                         }
                     }
@@ -364,6 +624,18 @@ impl ColaFeedView {
                             .and_then(|p| p.community_icon_url)
                         {
                             invite_icon_keep.insert(u);
+                        }
+                    } else if let Some(ColibriInternalLink::EmojiPack {
+                        owner_did,
+                        pack_rkey,
+                    }) = span.link_url.as_deref().and_then(parse_colibri_internal_link)
+                    {
+                        if let Some(preview) =
+                            self.store.emoji_pack_preview(&owner_did, &pack_rkey)
+                        {
+                            for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                                invite_icon_keep.insert(u);
+                            }
                         }
                     }
                 }
@@ -444,31 +716,65 @@ impl ColaFeedView {
                 .filter_map(|s| s.link_url.as_deref())
                 .chain(item.attachments.iter().filter_map(|a| a.url.as_deref()))
                 .chain(item.attachment.iter().filter_map(|a| a.url.as_deref()))
+                .chain(std::iter::once(item.body.trim()))
             {
-                if let Some(ColibriInternalLink::Invite {
-                    code, community, ..
-                }) = parse_colibri_internal_link(raw_url)
-                {
-                    if let Some(preview) = self.store.invitation_preview(&code) {
-                        if let Some(u) = preview.community_icon_url {
-                            if !self.decoded_images.contains_key(&u)
-                                && !self.failed_images.contains(&u)
-                            {
-                                urls.push(u);
+                match parse_colibri_internal_link(raw_url) {
+                    Some(ColibriInternalLink::Invite {
+                        code, community, ..
+                    }) => {
+                        if let Some(preview) = self.store.invitation_preview(&code) {
+                            if let Some(u) = preview.community_icon_url {
+                                if !self.decoded_images.contains_key(&u)
+                                    && !self.failed_images.contains(&u)
+                                {
+                                    urls.push(u);
+                                }
+                            }
+                        } else {
+                            if self.requested_invites.len() >= 128 {
+                                self.requested_invites.clear();
+                            }
+                            if self.requested_invites.insert(code.clone()) {
+                                self.store
+                                    .dispatch_canvas_intent(CanvasIntent::HydrateInvite {
+                                        code,
+                                        community,
+                                    });
                             }
                         }
-                    } else {
-                        if self.requested_invites.len() >= 128 {
-                            self.requested_invites.clear();
-                        }
-                        if self.requested_invites.insert(code.clone()) {
-                            self.store
-                                .dispatch_canvas_intent(CanvasIntent::HydrateInvite {
-                                    code,
-                                    community,
-                                });
+                    }
+                    Some(ColibriInternalLink::EmojiPack {
+                        owner_did,
+                        pack_rkey,
+                    }) => {
+                        if let Some(preview) = self
+                            .store
+                            .emoji_pack_preview(&owner_did, &pack_rkey)
+                            .filter(|p| !p.preview_urls.is_empty())
+                        {
+                            for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                                if !self.decoded_images.contains_key(&u)
+                                    && !self.failed_images.contains(&u)
+                                {
+                                    urls.push(u);
+                                }
+                            }
+                        } else {
+                            if self.requested_packs.len() >= 128 {
+                                self.requested_packs.clear();
+                            }
+                            let key = format!("{owner_did}/{pack_rkey}");
+                            if self.requested_packs.insert(key) {
+                                self.store.dispatch_canvas_intent(
+                                    CanvasIntent::HydrateEmojiPack {
+                                        owner_did,
+                                        pack_rkey,
+                                    },
+                                );
+                            }
                         }
                     }
+                    _ => {}
                 }
             }
         }
@@ -488,6 +794,12 @@ impl ColaFeedView {
             let Some(cached) = cached_opt else {
                 continue;
             };
+            if cached.format == MediaFormat::Png {
+                if let Some(apng) = decode_apng_image(&cached.bytes) {
+                    self.decoded_images.insert(url, apng);
+                    continue;
+                }
+            }
             let format = match cached.format {
                 MediaFormat::Webp => ImageFormat::Webp,
                 MediaFormat::Png => ImageFormat::Png,
@@ -524,8 +836,10 @@ impl ColaFeedView {
             self.highlighted_message_id = None;
             self.highlight_clear_task = None;
             self.swipe_reply = None;
+            self.reset_overscroll();
             self.revealed_spoilers.clear();
             self.requested_invites.clear();
+            self.requested_packs.clear();
         }
 
         if channel_changed || new_item_count != self.last_item_count {
@@ -669,7 +983,12 @@ impl ColaFeedView {
     }
 
     fn render_bottom_spacer(&self) -> gpui::AnyElement {
-        let spacer_h = self.snapshot.canvas_insets.bottom + 14.0;
+        let typing_extra = if self.snapshot.typing_users.is_empty() {
+            0.0
+        } else {
+            24.0
+        };
+        let spacer_h = self.snapshot.canvas_insets.bottom + 14.0 + typing_extra;
         div().w_full().h(px(spacer_h)).into_any_element()
     }
 
@@ -831,6 +1150,42 @@ impl ColaFeedView {
         row
     }
 
+    fn is_mention_of_me(&self, span: &RichTextSpanModel, slice: &str) -> bool {
+        let token = slice.trim().trim_start_matches('@');
+        match span.mention_kind {
+            Some(MentionKindModel::User) => {
+                if let (Some(target_did), Some(my_did)) = (
+                    span.mention_did.as_deref().filter(|d| !d.is_empty()),
+                    self.snapshot.auth.did.as_deref().filter(|d| !d.is_empty()),
+                ) {
+                    if target_did == my_did {
+                        return true;
+                    }
+                }
+                if token.eq_ignore_ascii_case("everyone") || token.eq_ignore_ascii_case("here") {
+                    return true;
+                }
+                if let Some(my_handle) = self
+                    .snapshot
+                    .auth
+                    .handle
+                    .as_deref()
+                    .map(|h| h.trim().trim_start_matches('@'))
+                    .filter(|h| !h.is_empty())
+                {
+                    if token.eq_ignore_ascii_case(my_handle) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Some(MentionKindModel::Role) => {
+                token.eq_ignore_ascii_case("everyone") || token.eq_ignore_ascii_case("here")
+            }
+            _ => false,
+        }
+    }
+
     fn render_styled_segment(
         &self,
         id: String,
@@ -885,13 +1240,20 @@ impl ColaFeedView {
                 link_urls.push(url.clone());
             } else if span.mention_kind.is_some() {
                 style.color = Some(palette.mention_text.into());
-                style.background_color = Some(palette.mention_bg.into());
+                if self.is_mention_of_me(span, &text[range.clone()]) {
+                    style.background_color = Some(palette.mention_bg.into());
+                }
                 style.font_weight = Some(FontWeight::MEDIUM);
                 if span.mention_kind == Some(MentionKindModel::Channel) {
                     let ch_name = text[range.clone()].trim().trim_start_matches('#');
                     if !ch_name.is_empty() {
                         link_ranges.push(range.clone());
                         link_urls.push(format!("#{ch_name}"));
+                    }
+                } else if span.mention_kind == Some(MentionKindModel::User) {
+                    if let Some(did) = span.mention_did.as_deref().filter(|d| !d.is_empty()) {
+                        link_ranges.push(range.clone());
+                        link_urls.push(format!("mention:{did}"));
                     }
                 }
             } else if span.subtext {
@@ -949,9 +1311,15 @@ impl ColaFeedView {
                         view.clear_pressed_message(cx);
                     });
                     if let Some(url) = link_urls.get(range_ix) {
-                        store_for_links.dispatch_canvas_intent(CanvasIntent::OpenLink {
-                            url: url.clone(),
-                        });
+                        if let Some(did) = url.strip_prefix("mention:") {
+                            store_for_links.dispatch_canvas_intent(CanvasIntent::TapAuthor {
+                                did: did.to_string(),
+                            });
+                        } else {
+                            store_for_links.dispatch_canvas_intent(CanvasIntent::OpenLink {
+                                url: url.clone(),
+                            });
+                        }
                     }
                 },
             );
@@ -974,11 +1342,25 @@ impl ColaFeedView {
         fallback_text: &str,
         view_entity: &Entity<Self>,
     ) -> gpui::AnyElement {
-        let image_el = img(ImageSource::Render(Arc::clone(render_img)))
+        let inner_img = img(ImageSource::Render(Arc::clone(render_img)))
+            .max_w(px(size_px))
+            .max_h(px(size_px))
+            .object_fit(ObjectFit::Contain);
+        let inner_el = if self.snapshot.animate_gifs {
+            inner_img
+                .id(SharedString::from(format!("img-{id}")))
+                .into_any_element()
+        } else {
+            inner_img.into_any_element()
+        };
+        let image_el = div()
             .w(px(size_px))
             .h(px(size_px))
+            .flex()
+            .items_center()
+            .justify_center()
             .flex_shrink_0()
-            .object_fit(ObjectFit::Contain);
+            .child(inner_el);
 
         let Some(uri) = span.custom_emoji_uri.clone() else {
             return image_el.into_any_element();
@@ -1267,7 +1649,12 @@ impl ColaFeedView {
                 || s.list_ordered.is_some()
                 || s.time_label.is_some()
         });
-        if decoded_emoji_spans.is_empty() && !body_has_raster_unicode && !body_has_special_spans {
+        let body_has_blockquote = body.lines().any(|l| l.starts_with("> ") || l == ">");
+        if decoded_emoji_spans.is_empty()
+            && !body_has_raster_unicode
+            && !body_has_special_spans
+            && !body_has_blockquote
+        {
             return self.render_styled_segment(
                 format!("body-{}", item.id),
                 body,
@@ -1277,17 +1664,26 @@ impl ColaFeedView {
             );
         }
 
-        // Mixed text + inline pills, spoilers, code blocks, headings, lists, time pills, or emojis.
-        let mut col = div().flex().flex_col().gap(px(2.0)).w_full();
+        struct ParsedLine<'a> {
+            line_ix: usize,
+            line_text: &'a str,
+            line_spans: Vec<RichTextSpanModel>,
+            is_code_block: bool,
+            code_lang: Option<String>,
+            heading_level: Option<u8>,
+            list_ordered: Option<bool>,
+            is_blockquote: bool,
+        }
+
+        let mut parsed_lines: Vec<ParsedLine<'_>> = Vec::new();
         let mut line_start = 0usize;
         let mut line_ix = 0usize;
-        let mut list_counter = 0usize;
         loop {
             let next_nl = body[line_start..].find('\n').map(|rel| line_start + rel);
             let line_end = next_nl.unwrap_or(body_len);
-            let line_text = &body[line_start..line_end];
+            let raw_line_text = &body[line_start..line_end];
 
-            let line_spans: Vec<RichTextSpanModel> = item
+            let mut line_spans: Vec<RichTextSpanModel> = item
                 .rich_spans
                 .iter()
                 .filter_map(|s| {
@@ -1306,101 +1702,75 @@ impl ColaFeedView {
                 })
                 .collect();
 
-            let is_code_block_line = !line_spans.is_empty()
+            let inside_code_block_span = item.rich_spans.iter().find(|s| {
+                s.code_block && s.byte_start <= line_start && s.byte_end >= line_end
+            });
+            let is_code_block = (!line_spans.is_empty()
                 && line_spans.iter().all(|s| s.code_block)
                 && line_spans.first().is_some_and(|s| s.byte_start == 0)
-                && line_spans.last().is_some_and(|s| s.byte_end == line_text.len());
-            let heading_level = line_spans.iter().find_map(|s| s.heading_level);
-            let list_ordered = line_spans.iter().find_map(|s| s.list_ordered);
-            if list_ordered == Some(true) {
-                list_counter += 1;
-            } else {
-                list_counter = 0;
-            }
-
-            if is_code_block_line {
-                let code_lang = line_spans
+                && line_spans.last().is_some_and(|s| s.byte_end == raw_line_text.len()))
+                || (raw_line_text.is_empty() && inside_code_block_span.is_some());
+            let code_lang = if is_code_block {
+                line_spans
                     .iter()
                     .find_map(|s| s.code_lang.clone())
-                    .filter(|s| !s.trim().is_empty());
-                let code_text = line_text.to_string();
-                let store_for_copy = Arc::clone(&self.store);
-                let view_for_copy = view_entity.clone();
-                let mut block = div()
-                    .id(SharedString::from(format!("codeblk-{}-{}", item.id, line_ix)))
-                    .my(px(2.0))
-                    .w_full()
-                    .rounded(px(8.0))
-                    .bg(palette.inline_code_bg)
-                    .border_1()
-                    .border_color(palette.embed_border)
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col();
-                let mut header = div()
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .bg(palette.embed_bg)
-                    .border_b_1()
-                    .border_color(palette.embed_border)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_muted)
-                            .child(SharedString::from(
-                                code_lang.unwrap_or_else(|| "code".to_string()),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "codeblk-copy-{}-{}",
-                                item.id, line_ix
-                            )))
-                            .px(px(7.0))
-                            .py(px(2.0))
-                            .rounded(px(5.0))
-                            .bg(palette.chip_bg)
-                            .border_1()
-                            .border_color(palette.chip_border)
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_secondary)
-                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                                cx.stop_propagation();
-                                view_for_copy.update(cx, |view, cx| {
-                                    view.clear_pressed_message(cx);
-                                });
-                                store_for_copy.dispatch_canvas_intent(CanvasIntent::CopyText {
-                                    text: code_text.clone(),
-                                });
-                            })
-                            .child("Copy"),
-                    );
-                let _ = &mut header;
-                block = block.child(header).child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .text_size(px(13.0))
-                        .line_height(px(18.0))
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(line_text.to_string())),
-                );
-                col = col.child(block);
-                line_ix += 1;
-                match next_nl {
-                    Some(nl) => line_start = nl + 1,
-                    None => break,
-                }
-                continue;
-            }
+                    .or_else(|| inside_code_block_span.and_then(|s| s.code_lang.clone()))
+                    .filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            };
+            let heading_level = line_spans.iter().find_map(|s| s.heading_level);
+            let list_ordered = line_spans.iter().find_map(|s| s.list_ordered);
 
+            let (line_text, is_blockquote) = if !is_code_block && heading_level.is_none() {
+                if let Some(stripped) = raw_line_text.strip_prefix("> ") {
+                    line_spans = line_spans
+                        .into_iter()
+                        .filter_map(|mut s| {
+                            if s.byte_end <= 2 {
+                                return None;
+                            }
+                            s.byte_start = s.byte_start.saturating_sub(2);
+                            s.byte_end = s.byte_end.saturating_sub(2);
+                            if s.byte_start >= s.byte_end {
+                                None
+                            } else {
+                                Some(s)
+                            }
+                        })
+                        .collect();
+                    (stripped, true)
+                } else if raw_line_text == ">" {
+                    line_spans.clear();
+                    ("", true)
+                } else {
+                    (raw_line_text, false)
+                }
+            } else {
+                (raw_line_text, false)
+            };
+
+            parsed_lines.push(ParsedLine {
+                line_ix,
+                line_text,
+                line_spans,
+                is_code_block,
+                code_lang,
+                heading_level,
+                list_ordered,
+                is_blockquote,
+            });
+            line_ix += 1;
+            match next_nl {
+                Some(nl) => line_start = nl + 1,
+                None => break,
+            }
+        }
+
+        let render_inline_line = |line: &ParsedLine<'_>| -> gpui::AnyElement {
+            let line_ix = line.line_ix;
+            let line_text = line.line_text;
+            let line_spans = &line.line_spans;
             let has_line_custom_emoji = line_spans.iter().any(|s| {
                 s.custom_emoji_url
                     .as_deref()
@@ -1413,7 +1783,7 @@ impl ColaFeedView {
                     || s.time_label.is_some()
             });
 
-            let line_el: gpui::AnyElement = if let Some(lvl) = heading_level {
+            if let Some(lvl) = line.heading_level {
                 let (size_px, lh_px) = match lvl {
                     1 => (20.0, 26.0),
                     2 => (18.0, 24.0),
@@ -1427,11 +1797,17 @@ impl ColaFeedView {
                     .text_color(palette.text_primary)
                     .child(SharedString::from(line_text.to_string()))
                     .into_any_element()
+            } else if line_text.is_empty() {
+                div()
+                    .text_size(px(15.0))
+                    .line_height(px(14.0))
+                    .child(" ")
+                    .into_any_element()
             } else if !has_line_custom_emoji && !has_line_unicode_emoji && !has_line_special_spans {
                 self.render_styled_segment(
                     format!("body-{}-l{}", item.id, line_ix),
                     line_text,
-                    &line_spans,
+                    line_spans,
                     palette,
                     view_entity,
                 )
@@ -1447,7 +1823,7 @@ impl ColaFeedView {
                 let mut seg_ix = 0usize;
                 let mut ce_ix = 0usize;
 
-                for span in &line_spans {
+                for span in line_spans {
                     if span.byte_start < cursor || span.byte_end > line_text.len() {
                         continue;
                     }
@@ -1553,7 +1929,7 @@ impl ColaFeedView {
                         } else {
                             palette.text_secondary
                         };
-                        let bg = if span.mention_kind.is_some() {
+                        let bg = if self.is_mention_of_me(span, slice) {
                             Some(palette.mention_bg)
                         } else if span.code {
                             Some(palette.inline_code_bg)
@@ -1604,12 +1980,148 @@ impl ColaFeedView {
                     );
                 }
                 row.into_any_element()
-            };
+            }
+        };
 
-            if let Some(ordered) = list_ordered {
-                let starts_with_marker = line_text.trim_start().starts_with("- ")
-                    || line_text.trim_start().starts_with("* ")
-                    || line_text.trim_start().starts_with("• ");
+        // Mixed text + inline pills, spoilers, grouped code blocks, blockquotes, headings, lists, time pills, or emojis.
+        let mut col = div().flex().flex_col().gap(px(2.0)).w_full();
+        let mut list_counter = 0usize;
+        let mut idx = 0usize;
+        while idx < parsed_lines.len() {
+            if parsed_lines[idx].is_code_block {
+                list_counter = 0;
+                let group_start_ix = parsed_lines[idx].line_ix;
+                let group_lang = parsed_lines[idx].code_lang.clone();
+                let mut code_lines: Vec<&str> = Vec::new();
+                while idx < parsed_lines.len()
+                    && parsed_lines[idx].is_code_block
+                    && parsed_lines[idx].code_lang == group_lang
+                {
+                    code_lines.push(parsed_lines[idx].line_text);
+                    idx += 1;
+                }
+                let joined_code = code_lines.join("\n");
+                let store_for_copy = Arc::clone(&self.store);
+                let view_for_copy = view_entity.clone();
+                let header = div()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .bg(palette.embed_bg)
+                    .border_b_1()
+                    .border_color(palette.embed_border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_muted)
+                            .child(SharedString::from(
+                                group_lang.unwrap_or_else(|| "code".to_string()),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "codeblk-copy-{}-{}",
+                                item.id, group_start_ix
+                            )))
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(palette.chip_bg)
+                            .border_1()
+                            .border_color(palette.chip_border)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.text_secondary)
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                cx.stop_propagation();
+                                view_for_copy.update(cx, |view, cx| {
+                                    view.clear_pressed_message(cx);
+                                });
+                                store_for_copy.dispatch_canvas_intent(CanvasIntent::CopyText {
+                                    text: joined_code.clone(),
+                                });
+                            })
+                            .child("Copy"),
+                    );
+                let mut code_body = div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .w_full();
+                for ln in &code_lines {
+                    code_body = code_body.child(
+                        div()
+                            .text_size(px(13.0))
+                            .line_height(px(18.0))
+                            .text_color(palette.text_primary)
+                            .child(SharedString::from(if ln.is_empty() {
+                                " ".to_string()
+                            } else {
+                                (*ln).to_string()
+                            })),
+                    );
+                }
+                let block = div()
+                    .id(SharedString::from(format!(
+                        "codeblk-{}-{}",
+                        item.id, group_start_ix
+                    )))
+                    .my(px(2.0))
+                    .w_full()
+                    .rounded(px(8.0))
+                    .bg(palette.inline_code_bg)
+                    .border_1()
+                    .border_color(palette.embed_border)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(header)
+                    .child(code_body);
+                col = col.child(block);
+                continue;
+            }
+
+            if parsed_lines[idx].is_blockquote {
+                list_counter = 0;
+                let mut quote_box = div()
+                    .my(px(2.0))
+                    .pl(px(10.0))
+                    .pr(px(8.0))
+                    .py(px(4.0))
+                    .border_l_2()
+                    .border_color(palette.accent)
+                    .bg(palette.embed_bg.opacity(0.45))
+                    .rounded_r(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .w_full();
+                while idx < parsed_lines.len() && parsed_lines[idx].is_blockquote {
+                    quote_box = quote_box.child(render_inline_line(&parsed_lines[idx]));
+                    idx += 1;
+                }
+                col = col.child(quote_box);
+                continue;
+            }
+
+            let line = &parsed_lines[idx];
+            if line.list_ordered == Some(true) {
+                list_counter += 1;
+            } else {
+                list_counter = 0;
+            }
+            let line_el = render_inline_line(line);
+            if let Some(ordered) = line.list_ordered {
+                let starts_with_marker = line.line_text.trim_start().starts_with("- ")
+                    || line.line_text.trim_start().starts_with("* ")
+                    || line.line_text.trim_start().starts_with("• ");
                 let mut list_row = div()
                     .pl(px(12.0))
                     .flex()
@@ -1636,12 +2148,7 @@ impl ColaFeedView {
             } else {
                 col = col.child(line_el);
             }
-
-            line_ix += 1;
-            match next_nl {
-                Some(nl) => line_start = nl + 1,
-                None => break,
-            }
+            idx += 1;
         }
 
         col.into_any_element()
@@ -1679,6 +2186,10 @@ impl ColaFeedView {
                     candidate_urls.push(u);
                 }
             }
+        }
+        let body_trimmed = item.body.trim();
+        if !body_trimmed.is_empty() {
+            candidate_urls.push(body_trimmed);
         }
 
         let mut seen: HashSet<&str> = HashSet::new();
@@ -1894,31 +2405,21 @@ impl ColaFeedView {
                     owner_did,
                     pack_rkey,
                 } => {
-                    let matched_pack = self.snapshot.emoji_packs.iter().find(|p| {
-                        (p.owner_did == owner_did
-                            && p.pack_rkey.as_deref() == Some(pack_rkey.as_str()))
-                            || p.id.ends_with(&format!("/{pack_rkey}"))
-                    });
+                    let matched_pack = self.store.emoji_pack_preview(&owner_did, &pack_rkey);
                     let pack_name = matched_pack
+                        .as_ref()
                         .map(|p| p.name.clone())
                         .filter(|n| !n.trim().is_empty())
                         .or_else(|| og_title.map(str::to_string))
                         .unwrap_or_else(|| "Bluemoji Pack".to_string());
-                    let is_followed = matched_pack.is_some_and(|p| p.is_followed);
+                    let is_followed = matched_pack.as_ref().is_some_and(|p| p.is_followed);
 
                     let mut previews: Vec<Arc<RenderImage>> = Vec::new();
                     let mut total_emojis = 0usize;
                     if let Some(pack) = matched_pack {
-                        total_emojis = pack.emojis.len();
-                        for em in &pack.emojis {
-                            if previews.len() >= 7 {
-                                break;
-                            }
-                            if let Some(img_ref) = em
-                                .image_url
-                                .as_deref()
-                                .and_then(|u| self.decoded_images.get(u))
-                            {
+                        total_emojis = pack.total_emojis;
+                        for u in pack.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                            if let Some(img_ref) = self.decoded_images.get(&u) {
                                 previews.push(Arc::clone(img_ref));
                             }
                         }
@@ -2014,14 +2515,31 @@ impl ColaFeedView {
                             .flex_row()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(8.0));
-                        for img_ref in previews {
+                            .gap(px(6.0));
+                        for (p_idx, img_ref) in previews.into_iter().enumerate() {
+                            let preview_img = img(ImageSource::Render(img_ref))
+                                .max_w(px(28.0))
+                                .max_h(px(28.0))
+                                .object_fit(ObjectFit::Contain);
+                            let preview_el = if self.snapshot.animate_gifs {
+                                preview_img
+                                    .id(SharedString::from(format!(
+                                        "pack-em-{}-{}-{}",
+                                        item.id, idx, p_idx
+                                    )))
+                                    .into_any_element()
+                            } else {
+                                preview_img.into_any_element()
+                            };
                             preview_row = preview_row.child(
-                                img(ImageSource::Render(img_ref))
-                                    .w(px(30.0))
-                                    .h(px(30.0))
+                                div()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .flex_shrink_0()
-                                    .object_fit(ObjectFit::Contain),
+                                    .child(preview_el),
                             );
                         }
                         if extra > 0 {
@@ -2072,46 +2590,69 @@ impl ColaFeedView {
 
         let leading: gpui::AnyElement = if grouped {
             div().w(px(38.0)).flex_shrink_0().into_any_element()
-        } else if let Some(render_img) = item
-            .author
-            .avatar_url
-            .as_deref()
-            .and_then(|u| self.decoded_images.get(u))
-        {
-            img(ImageSource::Render(Arc::clone(render_img)))
-                .mt(px(2.0))
-                .w(px(38.0))
-                .h(px(38.0))
-                .rounded(px(19.0))
-                .flex_shrink_0()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element()
         } else {
-            let c = item.author.avatar_color;
-            let lum = 0.299 * ((c >> 16) & 0xFF) as f32
-                + 0.587 * ((c >> 8) & 0xFF) as f32
-                + 0.114 * (c & 0xFF) as f32;
-            let avatar_text = if lum > 175.0 {
-                rgb(0x1C1C1F)
+            let avatar_raw = if let Some(render_img) = item
+                .author
+                .avatar_url
+                .as_deref()
+                .and_then(|u| self.decoded_images.get(u))
+            {
+                img(ImageSource::Render(Arc::clone(render_img)))
+                    .mt(px(2.0))
+                    .w(px(38.0))
+                    .h(px(38.0))
+                    .rounded(px(19.0))
+                    .flex_shrink_0()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
             } else {
-                rgb(0xFFFFFF)
-            };
+                let c = item.author.avatar_color;
+                let lum = 0.299 * ((c >> 16) & 0xFF) as f32
+                    + 0.587 * ((c >> 8) & 0xFF) as f32
+                    + 0.114 * (c & 0xFF) as f32;
+                let avatar_text = if lum > 175.0 {
+                    rgb(0x1C1C1F)
+                } else {
+                    rgb(0xFFFFFF)
+                };
 
-            div()
-                .mt(px(2.0))
-                .w(px(38.0))
-                .h(px(38.0))
-                .rounded(px(19.0))
-                .flex_shrink_0()
-                .bg(rgb(item.author.avatar_color))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(avatar_text)
-                .child(SharedString::from(item.author.initials.clone()))
-                .into_any_element()
+                div()
+                    .mt(px(2.0))
+                    .w(px(38.0))
+                    .h(px(38.0))
+                    .rounded(px(19.0))
+                    .flex_shrink_0()
+                    .bg(rgb(item.author.avatar_color))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(avatar_text)
+                    .child(SharedString::from(item.author.initials.clone()))
+                    .into_any_element()
+            };
+            if !item.author.did.is_empty() {
+                let store_for_av = Arc::clone(&self.store);
+                let view_for_av = view_entity.clone();
+                let did_for_av = item.author.did.clone();
+                div()
+                    .id(SharedString::from(format!("av-{}", item.id)))
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                        cx.stop_propagation();
+                        view_for_av.update(cx, |view, cx| {
+                            view.clear_pressed_message(cx);
+                        });
+                        store_for_av.dispatch_canvas_intent(CanvasIntent::TapAuthor {
+                            did: did_for_av.clone(),
+                        });
+                    })
+                    .child(avatar_raw)
+                    .into_any_element()
+            } else {
+                avatar_raw
+            }
         };
 
         let mut content = div()
@@ -2122,8 +2663,29 @@ impl ColaFeedView {
             .min_w(px(0.0));
 
         if !grouped {
-            let store_for_menu = Arc::clone(&self.store);
-            let msg_id_for_menu = item.id.clone();
+            let mut author_name_el = div()
+                .id(SharedString::from(format!("an-{}", item.id)))
+                .text_size(px(15.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child(SharedString::from(item.author.display_name.clone()));
+            if !item.author.did.is_empty() {
+                let store_for_name = Arc::clone(&self.store);
+                let view_for_name = view_entity.clone();
+                let did_for_name = item.author.did.clone();
+                author_name_el = author_name_el.on_mouse_down(
+                    MouseButton::Left,
+                    move |_ev, _win, cx| {
+                        cx.stop_propagation();
+                        view_for_name.update(cx, |view, cx| {
+                            view.clear_pressed_message(cx);
+                        });
+                        store_for_name.dispatch_canvas_intent(CanvasIntent::TapAuthor {
+                            did: did_for_name.clone(),
+                        });
+                    },
+                );
+            }
 
             let mut author_line = div()
                 .flex()
@@ -2132,13 +2694,7 @@ impl ColaFeedView {
                 .items_center()
                 .gap(px(6.0))
                 .flex_1()
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(item.author.display_name.clone())),
-                );
+                .child(author_name_el);
 
             if let Some(badge) = &item.author.role_badge {
                 author_line = author_line.child(
@@ -2182,46 +2738,7 @@ impl ColaFeedView {
                 );
             }
 
-            let view_for_menu = view_entity.clone();
-            let menu_button = div()
-                .id(SharedString::from(format!("menu-{}", item.id)))
-                .px(px(6.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _win, cx| {
-                    cx.stop_propagation();
-                    view_for_menu.update(cx, |view, cx| {
-                        view.clear_pressed_message(cx);
-                    });
-                    let x = f32::from(event.position.x);
-                    let y = f32::from(event.position.y);
-                    store_for_menu.dispatch_canvas_intent(CanvasIntent::OpenContextMenu {
-                        message_id: msg_id_for_menu.clone(),
-                        anchor: ScreenPoint { x, y },
-                    });
-                })
-                .child(
-                    svg()
-                        .data(crate::icons::DOTS_THREE)
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .text_color(palette.text_muted),
-                );
-
-            content = content.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .w_full()
-                    .child(author_line)
-                    .child(menu_button),
-            );
+            content = content.child(author_line);
         }
 
         // Body with ATProto/Colibri rich-text facets & clickable links.
@@ -2287,14 +2804,20 @@ impl ColaFeedView {
                     .rounded(px(8.0))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(palette.embed_border)
-                    .child(
-                        img(ImageSource::Render(Arc::clone(render_img)))
-                            .w(px(136.0))
-                            .h(px(136.0))
-                            .rounded(px(8.0))
-                            .object_fit(ObjectFit::Cover),
-                    );
+                    .border_color(palette.embed_border);
+                let grid_img = img(ImageSource::Render(Arc::clone(render_img)))
+                    .w(px(136.0))
+                    .h(px(136.0))
+                    .rounded(px(8.0))
+                    .object_fit(ObjectFit::Cover);
+                let grid_el = if self.snapshot.animate_gifs {
+                    grid_img
+                        .id(SharedString::from(format!("att-img-{}-{idx}", item.id)))
+                        .into_any_element()
+                } else {
+                    grid_img.into_any_element()
+                };
+                tile = tile.child(grid_el);
                 if is_spoiler_hidden {
                     let view_for_sp = view_entity.clone();
                     tile = tile
@@ -2383,14 +2906,20 @@ impl ColaFeedView {
                     .rounded(px(10.0))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(palette.embed_border)
-                    .child(
-                        img(ImageSource::Render(Arc::clone(render_img)))
-                            .w(px(box_w))
-                            .h(px(box_h))
-                            .rounded(px(10.0))
-                            .object_fit(ObjectFit::Cover),
-                    );
+                    .border_color(palette.embed_border);
+                let single_img = img(ImageSource::Render(Arc::clone(render_img)))
+                    .w(px(box_w))
+                    .h(px(box_h))
+                    .rounded(px(10.0))
+                    .object_fit(ObjectFit::Cover);
+                let single_el = if self.snapshot.animate_gifs {
+                    single_img
+                        .id(SharedString::from(format!("att-img-{}-{idx}", item.id)))
+                        .into_any_element()
+                } else {
+                    single_img.into_any_element()
+                };
+                img_wrap = img_wrap.child(single_el);
 
                 if is_spoiler_hidden {
                     let view_for_sp = view_entity.clone();
@@ -2629,44 +3158,34 @@ impl ColaFeedView {
                 }
 
                 content = content.child(video_card);
-            } else {
-                if att.kind == AttachmentKindModel::Link
-                    && att
-                        .url
-                        .as_deref()
-                        .and_then(parse_colibri_internal_link)
-                        .is_some()
-                {
-                    continue;
-                }
-                let kind_tag = match att.kind {
-                    AttachmentKindModel::Image => "IMAGE",
-                    AttachmentKindModel::Video => "VIDEO",
-                    AttachmentKindModel::Link => "LINK",
-                    AttachmentKindModel::Code => "CODE",
-                    AttachmentKindModel::File => "FILE",
-                };
-                let mut card = div()
-                    .id(SharedString::from(format!("att-{}-{idx}", item.id)))
+            } else if att.kind == AttachmentKindModel::Audio {
+                let mut audio_card = div()
+                    .id(SharedString::from(format!("att-aud-{}-{idx}", item.id)))
                     .mt(px(4.0))
-                    .max_w(px(340.0))
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .gap(px(10.0))
-                    .pr(px(12.0))
-                    .py(px(9.0))
-                    .rounded(px(8.0))
+                    .max_w(px(320.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(10.0))
                     .bg(palette.embed_bg)
                     .border_1()
                     .border_color(palette.embed_border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .w(px(4.0))
-                            .rounded_tl(px(7.0))
-                            .rounded_bl(px(7.0))
-                            .bg(rgb(att.accent_color))
-                            .flex_shrink_0(),
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded(px(18.0))
+                            .bg(palette.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .text_size(px(13.0))
+                            .text_color(rgb(0xFFFFFF))
+                            .child("▶"),
                     )
                     .child(
                         div()
@@ -2677,20 +3196,9 @@ impl ColaFeedView {
                             .min_w(px(0.0))
                             .child(
                                 div()
-                                    .text_size(px(10.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(att.accent_color))
-                                    .child(kind_tag),
-                            )
-                            .child(
-                                div()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if att.url.is_some() {
-                                        palette.link
-                                    } else {
-                                        palette.text_primary
-                                    })
+                                    .text_color(palette.text_primary)
                                     .child(SharedString::from(att.title.clone())),
                             )
                             .child(
@@ -2700,6 +3208,207 @@ impl ColaFeedView {
                                     .child(SharedString::from(att.subtitle.clone())),
                             ),
                     );
+                if let Some(url) = att.url.clone().filter(|u| u.starts_with("http")) {
+                    let store_for_aud = Arc::clone(&self.store);
+                    let view_for_aud = view_entity.clone();
+                    let title_for_aud = att.title.clone();
+                    audio_card =
+                        audio_card.on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                            cx.stop_propagation();
+                            view_for_aud.update(cx, |view, cx| {
+                                view.clear_pressed_message(cx);
+                            });
+                            store_for_aud.dispatch_canvas_intent(CanvasIntent::OpenVideo {
+                                url: url.clone(),
+                                title: title_for_aud.clone(),
+                            });
+                        });
+                }
+                content = content.child(audio_card);
+            } else {
+                if att.kind == AttachmentKindModel::Link
+                    && att
+                        .url
+                        .as_deref()
+                        .and_then(parse_colibri_internal_link)
+                        .is_some()
+                {
+                    continue;
+                }
+                let mut inner = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .flex_1()
+                    .min_w(px(0.0));
+
+                if att.kind == AttachmentKindModel::Link {
+                    let author_name = att
+                        .author_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let site_name = att
+                        .site_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let avatar_img = att
+                        .author_avatar_url
+                        .as_deref()
+                        .and_then(|u| self.decoded_images.get(u));
+
+                    if author_name.is_some() || site_name.is_some() || avatar_img.is_some() {
+                        let mut meta_row = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .w_full();
+                        if let Some(render_img) = avatar_img {
+                            meta_row = meta_row.child(
+                                img(ImageSource::Render(Arc::clone(render_img)))
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(9.0))
+                                    .flex_shrink_0()
+                                    .object_fit(ObjectFit::Cover),
+                            );
+                        }
+                        if let Some(an) = author_name {
+                            meta_row = meta_row.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(SharedString::from(an.to_string())),
+                            );
+                        } else if let Some(sn) = site_name {
+                            meta_row = meta_row.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_muted)
+                                    .child(SharedString::from(sn.to_string())),
+                            );
+                        }
+                        if author_name.is_some() {
+                            if let Some(sn) = site_name {
+                                meta_row = meta_row.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(palette.text_muted)
+                                        .child(SharedString::from(sn.to_string())),
+                                );
+                            }
+                        }
+                        inner = inner.child(meta_row);
+                    }
+
+                    let show_title = !att.title.trim().is_empty()
+                        && site_name.is_none_or(|sn| !sn.eq_ignore_ascii_case(att.title.trim()));
+                    if show_title {
+                        inner = inner.child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if att.url.is_some() {
+                                    palette.link
+                                } else {
+                                    palette.text_primary
+                                })
+                                .child(SharedString::from(att.title.clone())),
+                        );
+                    }
+
+                    let sub = att.subtitle.trim();
+                    if !sub.is_empty()
+                        && site_name.is_none_or(|sn| !sn.eq_ignore_ascii_case(sub))
+                    {
+                        let capped: String = if sub.chars().count() > 280 {
+                            let mut s: String = sub.chars().take(277).collect();
+                            s.push_str("...");
+                            s
+                        } else {
+                            sub.to_string()
+                        };
+                        inner = inner.child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(17.5))
+                                .text_color(if author_name.is_some() {
+                                    palette.text_secondary
+                                } else {
+                                    palette.text_muted
+                                })
+                                .child(SharedString::from(capped)),
+                        );
+                    }
+
+                    if let Some(render_img) = att
+                        .preview_url
+                        .as_deref()
+                        .and_then(|u| self.decoded_images.get(u))
+                    {
+                        let max_w = 312.0_f32;
+                        let height = match (att.width, att.height) {
+                            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                                (max_w * (h as f32 / w as f32)).clamp(84.0, 180.0)
+                            }
+                            _ => 156.0,
+                        };
+                        inner = inner.child(
+                            img(ImageSource::Render(Arc::clone(render_img)))
+                                .mt(px(4.0))
+                                .w_full()
+                                .h(px(height))
+                                .rounded(px(6.0))
+                                .object_fit(ObjectFit::Cover),
+                        );
+                    }
+                } else {
+                    inner = inner
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if att.url.is_some() {
+                                    palette.link
+                                } else {
+                                    palette.text_primary
+                                })
+                                .child(SharedString::from(att.title.clone())),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(palette.text_muted)
+                                .child(SharedString::from(att.subtitle.clone())),
+                        );
+                }
+
+                let mut card = div()
+                    .id(SharedString::from(format!("att-{}-{idx}", item.id)))
+                    .mt(px(4.0))
+                    .max_w(px(340.0))
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .gap(px(10.0))
+                    .pr(px(12.0))
+                    .py(px(9.0))
+                    .rounded(px(10.0))
+                    .bg(palette.embed_bg)
+                    .border_1()
+                    .border_color(palette.embed_border)
+                    .child(
+                        div()
+                            .w(px(3.0))
+                            .rounded_tl(px(9.0))
+                            .rounded_bl(px(9.0))
+                            .bg(rgb(att.accent_color))
+                            .flex_shrink_0(),
+                    )
+                    .child(inner);
 
                 if let Some(url) = att.url.clone().filter(|u| u.starts_with("http")) {
                     let store_for_att = Arc::clone(&self.store);
@@ -2751,11 +3460,57 @@ impl ColaFeedView {
                     .custom_emoji_url
                     .as_deref()
                     .and_then(|u| self.decoded_images.get(u));
+                let store_for_chip_up = Arc::clone(&store_for_chip);
+                let store_for_chip_lp = Arc::clone(&store_for_chip);
+                let view_for_chip_up = view_for_chip.clone();
+                let view_for_chip_out = view_for_chip.clone();
+                let view_for_chip_lp = view_for_chip.clone();
+                let msg_id_for_chip_up = msg_id_for_chip.clone();
+                let msg_id_for_chip_lp = msg_id_for_chip.clone();
+                let emoji_for_chip_up = emoji_for_chip.clone();
+                let emoji_for_chip_lp = emoji_for_chip.clone();
+                let rx_lp_overlay = div().absolute().inset_0().child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let view_for_lp = view_for_chip_lp.clone();
+                            let store_for_lp = Arc::clone(&store_for_chip_lp);
+                            let msg_id_for_lp = msg_id_for_chip_lp.clone();
+                            let emoji_for_lp = emoji_for_chip_lp.clone();
+                            window.on_mouse_event(
+                                move |event: &LongPressEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble {
+                                        return;
+                                    }
+                                    if event.phase == TouchPhase::Started
+                                        && !window.default_prevented()
+                                        && bounds.contains(&event.start_position)
+                                    {
+                                        window.capture_long_press(&view_for_lp);
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        let _ = view_for_lp.update(cx, |view, cx| {
+                                            view.clear_pressed_message(cx);
+                                        });
+                                        store_for_lp.dispatch_canvas_intent(
+                                            CanvasIntent::InspectReactions {
+                                                message_id: msg_id_for_lp.clone(),
+                                                initial_emoji: Some(emoji_for_lp.clone()),
+                                            },
+                                        );
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .size_full(),
+                );
                 let mut chip = div()
                     .id(SharedString::from(format!(
                         "rx-{}-{}",
                         item.id, reaction.emoji
                     )))
+                    .relative()
                     .px(px(8.0))
                     .py(px(3.0))
                     .rounded(px(8.0))
@@ -2768,26 +3523,60 @@ impl ColaFeedView {
                         cx.stop_propagation();
                         view_for_chip.update(cx, |view, cx| {
                             view.clear_pressed_message(cx);
+                            view.pending_reaction_tap =
+                                Some((msg_id_for_chip.clone(), emoji_for_chip.clone()));
                         });
-                        store_for_chip.dispatch_canvas_intent(CanvasIntent::ToggleReaction {
-                            message_id: msg_id_for_chip.clone(),
-                            emoji: emoji_for_chip.clone(),
+                    })
+                    .on_mouse_up(MouseButton::Left, move |_ev, _win, cx| {
+                        cx.stop_propagation();
+                        let should_toggle = view_for_chip_up.update(cx, |view, _cx| {
+                            view.pending_reaction_tap.take().as_ref()
+                                == Some(&(msg_id_for_chip_up.clone(), emoji_for_chip_up.clone()))
                         });
-                    });
+                        if should_toggle {
+                            store_for_chip_up.dispatch_canvas_intent(CanvasIntent::ToggleReaction {
+                                message_id: msg_id_for_chip_up.clone(),
+                                emoji: emoji_for_chip_up.clone(),
+                            });
+                        }
+                    })
+                    .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
+                        view_for_chip_out.update(cx, |view, _cx| {
+                            view.pending_reaction_tap = None;
+                        });
+                    })
+                    .child(rx_lp_overlay);
                 if let Some(render_img) = decoded_rx_img {
-                    chip = chip
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            img(ImageSource::Render(Arc::clone(render_img)))
-                                .w(px(16.0))
-                                .h(px(16.0))
-                                .flex_shrink_0()
-                                .object_fit(ObjectFit::Contain),
-                        )
-                        .child(SharedString::from(reaction.count.to_string()));
+                        let rx_img = img(ImageSource::Render(Arc::clone(render_img)))
+                            .max_w(px(16.0))
+                            .max_h(px(16.0))
+                            .object_fit(ObjectFit::Contain);
+                        let rx_el = if self.snapshot.animate_gifs {
+                            rx_img
+                                .id(SharedString::from(format!(
+                                    "rx-img-{}-{}",
+                                    item.id, reaction.emoji
+                                )))
+                                .into_any_element()
+                        } else {
+                            rx_img.into_any_element()
+                        };
+                        chip = chip
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(rx_el),
+                            )
+                            .child(SharedString::from(reaction.count.to_string()));
                 } else if let Some(noto_img) = crate::emoji::rasterize_unicode_emoji(&reaction.emoji) {
                     chip = chip
                         .flex()
@@ -2850,6 +3639,92 @@ impl ColaFeedView {
             }
 
             content = content.child(footer);
+        }
+
+        match item.delivery_state {
+            DeliveryStateModel::Sending => {
+                content = content.opacity(0.62).child(
+                    div()
+                        .mt(px(2.0))
+                        .text_size(px(11.0))
+                        .text_color(palette.text_muted)
+                        .child("Sending..."),
+                );
+            }
+            DeliveryStateModel::Failed => {
+                let store_for_retry = Arc::clone(&self.store);
+                let view_for_retry = view_entity.clone();
+                let retry_id = item.id.clone();
+                let store_for_dismiss = Arc::clone(&self.store);
+                let view_for_dismiss = view_entity.clone();
+                let dismiss_id = item.id.clone();
+                content = content.child(
+                    div()
+                        .mt(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0xEF4444))
+                                .child("Failed to send"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("retry-send-{}", item.id)))
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(palette.chip_bg)
+                                .border_1()
+                                .border_color(palette.chip_border)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                    cx.stop_propagation();
+                                    view_for_retry.update(cx, |view, cx| {
+                                        view.clear_pressed_message(cx);
+                                    });
+                                    store_for_retry.dispatch_canvas_intent(
+                                        CanvasIntent::RetrySend {
+                                            local_id: retry_id.clone(),
+                                        },
+                                    );
+                                })
+                                .child("Retry"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("dismiss-send-{}", item.id)))
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(palette.chip_bg)
+                                .border_1()
+                                .border_color(palette.chip_border)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0xEF4444))
+                                .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                    cx.stop_propagation();
+                                    view_for_dismiss.update(cx, |view, cx| {
+                                        view.clear_pressed_message(cx);
+                                    });
+                                    store_for_dismiss.dispatch_canvas_intent(
+                                        CanvasIntent::DismissFailedSend {
+                                            local_id: dismiss_id.clone(),
+                                        },
+                                    );
+                                })
+                                .child("Delete"),
+                        ),
+                );
+            }
+            DeliveryStateModel::Sent => {}
         }
 
         let is_pressed = self.pressed_message_id.as_deref() == Some(item.id.as_str());
@@ -2941,7 +3816,7 @@ impl ColaFeedView {
             .pb(px(3.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(if item.reply_to.is_some() { 2.0 } else { 4.0 }))
             .when(is_highlighted, |el| el.bg(palette.accent_soft))
             .when(!is_highlighted && is_pressed, |el| el.bg(palette.row_active_bg))
             .when(swipe_offset < -1.0, |el| {
@@ -2983,10 +3858,13 @@ impl ColaFeedView {
                 })
                 .child(
                     div()
-                        .w(px(2.0))
-                        .h(px(14.0))
-                        .rounded(px(1.0))
-                        .bg(palette.quote_bar)
+                        .w(px(20.0))
+                        .h(px(10.0))
+                        .mt(px(6.0))
+                        .border_t_2()
+                        .border_l_2()
+                        .rounded_tl(px(6.0))
+                        .border_color(palette.quote_bar)
                         .flex_shrink_0(),
                 );
 
@@ -3005,23 +3883,37 @@ impl ColaFeedView {
                 );
             }
 
-            let reply_text = format!("{}  {}", reply.author_name, reply.preview);
-            reply_row = reply_row.child(
-                div().flex_1().min_w(px(0.0)).child(
-                    self.render_inline_text_with_emoji(
-                        &reply_text,
-                        12.0,
-                        16.0,
-                        14.0,
-                        palette.text_muted,
-                        false,
-                        false,
-                        false,
-                        false,
-                        None,
-                    ),
-                ),
-            );
+            let collapsed_preview = reply.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+            let preview_clean = if collapsed_preview.chars().count() > 72 {
+                let mut s: String = collapsed_preview.chars().take(71).collect();
+                s.push('…');
+                s
+            } else {
+                collapsed_preview
+            };
+            reply_row = reply_row
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_secondary)
+                        .flex_shrink_0()
+                        .child(SharedString::from(reply.author_name.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(16.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .text_color(palette.text_muted)
+                        .child(SharedString::from(preview_clean)),
+                );
 
             row = row.child(reply_row);
         }
@@ -3086,6 +3978,40 @@ impl ColaFeedView {
             msg_element.into_any_element()
         };
 
+        let wrapped_msg = if item.is_first_unread {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(16.0))
+                        .pt(px(8.0))
+                        .pb(px(4.0))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().h(px(1.5)).bg(palette.accent))
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(palette.accent)
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0xFFFFFF))
+                                .child(SharedString::from("New")),
+                        ),
+                )
+                .child(wrapped_msg)
+                .into_any_element()
+        } else {
+            wrapped_msg
+        };
+
         if let Some(sep) = &item.separator_label {
             div()
                 .w_full()
@@ -3122,6 +4048,12 @@ impl ColaFeedView {
 impl Render for ColaFeedView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_media_decoded(cx);
+        if !is_physical_touch_down(TouchPhase::Moved)
+            && (self.overscroll_y.abs() > 0.25 || self.overscroll_raw.abs() > 0.25)
+            && self.overscroll_spring_task.is_none()
+        {
+            self.start_overscroll_spring(cx);
+        }
         let palette =
             ColaPalette::for_snapshot(self.snapshot.is_dark, self.snapshot.palette.as_ref());
         let insets = self.snapshot.canvas_insets;
@@ -3129,6 +4061,7 @@ impl Render for ColaFeedView {
 
         let view_entity = cx.entity().clone();
         let list_view_entity = view_entity.clone();
+        let capture_view_entity = view_entity.clone();
         let virtual_list = list(self.list_state.clone(), move |ix, _window, cx| {
             let view = list_view_entity.read(cx);
             if ix == 0 {
@@ -3145,8 +4078,31 @@ impl Render for ColaFeedView {
         })
         .size_full();
 
+        let overscroll_capture_overlay = div().absolute().inset_0().child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let view = capture_view_entity.clone();
+                    window.on_mouse_event(move |event: &ScrollEvent, phase, _window, cx| {
+                        if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
+                            return;
+                        }
+                        let consumed = view.update(cx, |this, cx| {
+                            this.handle_overscroll_capture(event, cx)
+                        });
+                        if consumed {
+                            cx.stop_propagation();
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        );
+
         div()
+            .relative()
             .size_full()
+            .overflow_hidden()
             .font_family(crate::fonts::COLA_FONT_FAMILY)
             .bg(palette.canvas_bg)
             .pl(px(insets.left))
@@ -3156,6 +4112,9 @@ impl Render for ColaFeedView {
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
                     this.clear_pressed_message(cx);
                     this.finish_or_cancel_active_swipe(false, cx);
+                    if this.overscroll_y.abs() > 0.25 && this.overscroll_spring_task.is_none() {
+                        this.start_overscroll_spring(cx);
+                    }
                 }),
             )
             .on_mouse_up_out(
@@ -3163,6 +4122,9 @@ impl Render for ColaFeedView {
                 cx.listener(|this, _ev: &MouseUpEvent, _win, cx| {
                     this.clear_pressed_message(cx);
                     this.finish_or_cancel_active_swipe(false, cx);
+                    if this.overscroll_y.abs() > 0.25 && this.overscroll_spring_task.is_none() {
+                        this.start_overscroll_spring(cx);
+                    }
                 }),
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _win, cx| {
@@ -3173,7 +4135,15 @@ impl Render for ColaFeedView {
                     _ => {}
                 }
             }))
-            .child(virtual_list)
+            .child(
+                div()
+                    .size_full()
+                    .when(self.overscroll_y.abs() > 0.1, |el| {
+                        el.relative().top(px(self.overscroll_y))
+                    })
+                    .child(virtual_list),
+            )
+            .child(overscroll_capture_overlay)
     }
 }
 
@@ -3191,4 +4161,40 @@ pub fn mount_cola_window(cx: &mut App, store: Arc<ColaStore>) {
         move |_window, cx| cx.new(|cx| ColaFeedView::new(store, cx)),
     );
     task.detach_and_log_err(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{inverse_rubber_band, momentum_bounce_impulse, rubber_band};
+
+    #[test]
+    fn rubber_band_is_symmetric_monotonic_and_bounded() {
+        let h = 800.0;
+        assert_eq!(rubber_band(0.0, h), 0.0);
+
+        let a = rubber_band(50.0, h);
+        let b = rubber_band(200.0, h);
+        let c = rubber_band(10_000.0, h);
+        assert!(a > 0.0 && a < b && b < c);
+        assert!(c < h);
+        assert!((rubber_band(-200.0, h) + b).abs() < 1e-4);
+
+        for raw in [-350.0, -80.0, -12.0, 0.0, 12.0, 80.0, 350.0] {
+            let round_tripped = inverse_rubber_band(rubber_band(raw, h), h);
+            assert!((round_tripped - raw).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn momentum_bounce_impulse_is_symmetric_and_bounded() {
+        let (y_top, v_top) = momentum_bounce_impulse(12.0);
+        let (y_bot, v_bot) = momentum_bounce_impulse(-12.0);
+        assert!(y_top > 0.0 && v_top > 0.0);
+        assert!((y_top + y_bot).abs() < 1e-4);
+        assert!((v_top + v_bot).abs() < 1e-4);
+
+        let (y_big, v_big) = momentum_bounce_impulse(-1000.0);
+        assert_eq!(y_big, -20.0);
+        assert_eq!(v_big, -1800.0);
+    }
 }

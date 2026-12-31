@@ -21,3 +21,13 @@ pub extern "C" fn cola_ios_start_embedded() {
     cola_ios_register_app();
     gpui_mobile::ios::ffi::run_app();
 }
+
+/// Forward physical finger contact state from UIKit so GPUI overscroll releases
+/// immediately instead of waiting for synthetic post-fling momentum to end.
+#[unsafe(no_mangle)]
+pub extern "C" fn cola_ios_set_feed_touch_down(down: bool) {
+    cola_gpui::set_feed_touch_down(down);
+    if !down {
+        global_store().wake_gpui();
+    }
+}
