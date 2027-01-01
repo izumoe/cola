@@ -1346,6 +1346,7 @@ impl ColaStore {
                     let fetched_prefs = client.get_preferences().ok();
                     if let Some(ref page) = messages_page {
                         hydrate_missing_emojis(&client, &store, &page.messages);
+                        hydrate_missing_profiles(&client, &store, &page.messages);
                         discover_packs_from_messages(&client, &store, &page.messages);
                     }
                     let (cache, saved_msgs) = {
@@ -1420,6 +1421,7 @@ impl ColaStore {
                         return;
                     };
                     hydrate_missing_emojis(&client, &store, &page.messages);
+                    hydrate_missing_profiles(&client, &store, &page.messages);
                     discover_packs_from_messages(&client, &store, &page.messages);
                     {
                         let mut state = store.inner.lock();
@@ -1680,6 +1682,7 @@ impl ColaStore {
                                 (Vec::new(), None)
                             };
                             hydrate_missing_emojis(&client, &store, &messages);
+                            hydrate_missing_profiles(&client, &store, &messages);
                             discover_packs_from_messages(&client, &store, &messages);
                             let active_ch_id = target_ch_id.unwrap_or_default();
                             let (workspace_to_save, read_job) = {
@@ -2001,6 +2004,7 @@ impl ColaStore {
                             let messages = page.messages;
                             let next_cursor = page.cursor;
                             hydrate_missing_emojis(&client, &store, &messages);
+                            hydrate_missing_profiles(&client, &store, &messages);
                             discover_packs_from_messages(&client, &store, &messages);
                             let (workspace_to_save, read_job) = {
                                 let mut state = store.inner.lock();
@@ -2503,6 +2507,7 @@ impl ColaStore {
                                             .map(|p| (p.messages, p.cursor))
                                             .unwrap_or_default();
                                         hydrate_missing_emojis(&client, &store, &msgs);
+                                        hydrate_missing_profiles(&client, &store, &msgs);
                                         (chs, msgs, cursor, ch.id.clone())
                                     } else {
                                         (chs, Vec::new(), None, String::new())
@@ -3103,6 +3108,7 @@ impl ColaStore {
                     }
 
                     hydrate_missing_emojis(&client, &store, &fetched_older);
+                    hydrate_missing_profiles(&client, &store, &fetched_older);
                     let mut notify_host = false;
                     {
                         let mut state = store.inner.lock();
@@ -3185,6 +3191,7 @@ impl ColaStore {
                     );
                     if let Ok(ref page) = page_res {
                         hydrate_missing_emojis(&client, &store, &page.messages);
+                        hydrate_missing_profiles(&client, &store, &page.messages);
                     }
                     {
                         let mut state = store.inner.lock();

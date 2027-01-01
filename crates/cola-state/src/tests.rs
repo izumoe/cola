@@ -2226,3 +2226,277 @@
                 .any(|j| matches!(j, BgJob::RefreshBans { space } if space.id == space_id)));
         }
     }
+
+    #[test]
+    fn thread_preview_formats_text_truncation_and_attachments() {
+        let store = ColaStore::new_demo();
+        let st = store.inner.lock();
+        let base = st.messages[0].clone();
+
+        // Whitespace collapse.
+        let mut ws_msg = base.clone();
+        ws_msg.text = "  hello\n\n  world\t\tfrom   thread  ".into();
+        ws_msg.attachments.clear();
+        ws_msg.attachment = None;
+        assert_eq!(
+            format_thread_preview(&ws_msg).as_deref(),
+            Some("hello world from thread")
+        );
+
+        // 120-char truncation.
+        let mut long_msg = base.clone();
+        long_msg.text = "a".repeat(150);
+        long_msg.attachments.clear();
+        long_msg.attachment = None;
+        let truncated = format_thread_preview(&long_msg).unwrap();
+        assert_eq!(truncated.chars().count(), 120);
+        assert!(truncated.ends_with('…'));
+
+        // Empty text + no attachments => None.
+        let mut empty_msg = base.clone();
+        empty_msg.text = "   \n\t  ".into();
+        empty_msg.attachments.clear();
+        empty_msg.attachment = None;
+        assert_eq!(format_thread_preview(&empty_msg), None);
+
+        // Legacy single attachment fallback.
+        let dummy_att = Attachment {
+            title: "photo.png".into(),
+            subtitle: "".into(),
+            kind: AttachmentKind::Image,
+            accent_color: 0,
+            url: None,
+            preview_url: None,
+            width: None,
+            height: None,
+            alt: None,
+            spoiler: false,
+            site_name: None,
+            author_name: None,
+            author_avatar_url: None,
+        };
+        let mut legacy_att_msg = empty_msg.clone();
+        legacy_att_msg.attachment = Some(dummy_att.clone());
+        assert_eq!(
+            format_thread_preview(&legacy_att_msg).as_deref(),
+            Some("Sent an attachment")
+        );
+
+        // Multiple attachments.
+        let mut multi_att_msg = empty_msg.clone();
+        multi_att_msg.attachments = vec![dummy_att.clone(), dummy_att];
+        assert_eq!(
+            format_thread_preview(&multi_att_msg).as_deref(),
+            Some("Sent 2 attachments")
+        );
+    }
+
+    #[test]
+    fn thread_preview_updates_on_cached_live_sync_edit_and_delete() {
+        let store = ColaStore::new_demo();
+        let mut st = store.inner.lock();
+        let space_id = st.active_space_id.clone();
+        let channel_id = st.active_channel_id.clone();
+        let anchor_id = st.messages[0].id.clone();
+        let anchor_did = st.messages[0].author_did.clone();
+        let my_did = st.session.did().to_string();
+        let thread_id = "thread-preview-test".to_string();
+
+        st.threads_by_space
+            .entry(space_id.clone())
+            .or_default()
+            .push(ThreadSummary {
+                id: thread_id.clone(),
+                channel_id: channel_id.clone(),
+                space_id: space_id.clone(),
+                name: "Test thread".into(),
+                anchor: Some(ThreadAnchor {
+                    space: channel_id.clone(),
+                    did: anchor_did,
+                    rkey: anchor_id.clone(),
+                    cid: None,
+                }),
+                created_by: my_did,
+                last_activity_at: "2026-12-31T00:00:00Z".into(),
+                message_count: 1,
+                is_private: false,
+                is_closed: false,
+                is_locked: false,
+                can_post: true,
+                can_close: true,
+                can_lock: true,
+                can_delete: true,
+                following: true,
+                has_unread: false,
+            });
+
+        // Missing cache => thread_preview is None.
+        st.commit_snapshot();
+        let missing = st
+            .snapshot
+            .items
+            .iter()
+            .find(|i| i.id == anchor_id)
+            .unwrap();
+        assert!(missing.thread_preview.is_none());
+
+        // Populate cache with two messages.
+        let mut m1 = st.messages[0].clone();
+        m1.id = "tmsg-1".into();
+        m1.channel_id = thread_id.clone();
+        m1.author.display_name = "Alice".into();
+        m1.text = "First reply".into();
+
+        let mut m2 = m1.clone();
+        m2.id = "tmsg-2".into();
+        m2.author.display_name = "Bob".into();
+        m2.text = "Latest reply".into();
+
+        st.messages_by_channel
+            .insert(thread_id.clone(), vec![m1.clone(), m2.clone()]);
+        st.commit_snapshot();
+        let initial = st
+            .snapshot
+            .items
+            .iter()
+            .find(|i| i.id == anchor_id)
+            .unwrap();
+        assert_eq!(
+            initial.thread_preview,
+            Some(ThreadPreviewModel {
+                author: Some("Bob".into()),
+                preview: "Latest reply".into(),
+            })
+        );
+
+        // Live-sync edit of the latest cached thread message updates the active snapshot.
+        let mut m2_edited = m2.clone();
+        m2_edited.text = "Edited latest".into();
+        let edit_out = st.apply_live_sync_update(
+            LiveSyncUpdate::MessageUpdated {
+                channel_id: thread_id.clone(),
+                message: m2_edited,
+            },
+            &store.demo_client,
+            &store.local_store,
+        );
+        assert!(edit_out.changed);
+        let after_edit = st
+            .snapshot
+            .items
+            .iter()
+            .find(|i| i.id == anchor_id)
+            .unwrap();
+        assert_eq!(
+            after_edit.thread_preview,
+            Some(ThreadPreviewModel {
+                author: Some("Bob".into()),
+                preview: "Edited latest".into(),
+            })
+        );
+
+        // Live-sync delete of the latest cached thread message falls back to m1.
+        let del_out = st.apply_live_sync_update(
+            LiveSyncUpdate::MessageDeleted {
+                channel_id: thread_id,
+                rkey: "tmsg-2".into(),
+            },
+            &store.demo_client,
+            &store.local_store,
+        );
+        assert!(del_out.changed);
+        let after_del = st
+            .snapshot
+            .items
+            .iter()
+            .find(|i| i.id == anchor_id)
+            .unwrap();
+        assert_eq!(
+            after_del.thread_preview,
+            Some(ThreadPreviewModel {
+                author: Some("Alice".into()),
+                preview: "First reply".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn workspace_cache_persists_emoji_registry_with_library_priority_and_cap() {
+        let store = ColaStore::new_demo();
+        let mut st = store.inner.lock();
+        let template = st
+            .emoji_registry
+            .values()
+            .next()
+            .cloned()
+            .expect("demo seeds at least one custom emoji");
+
+        st.emoji_registry.clear();
+        st.library_emoji_uris.clear();
+
+        let mut lib_em = template.clone();
+        lib_em.uri = "at://did:plc:me/blue.moji.collection.item/zz-priority".into();
+        lib_em.name = "priority".into();
+        st.library_emoji_uris.push(lib_em.uri.clone());
+        st.emoji_registry.insert(lib_em.uri.clone(), lib_em.clone());
+
+        for i in 0..600 {
+            let mut em = template.clone();
+            em.uri = format!("at://did:plc:other/blue.moji.collection.item/e{i:04}");
+            em.name = format!("e{i:04}");
+            st.emoji_registry.insert(em.uri.clone(), em);
+        }
+
+        let cache = st.to_workspace_cache();
+        assert_eq!(cache.cached_emojis.len(), 512);
+        assert_eq!(cache.cached_emojis[0].uri, lib_em.uri);
+    }
+
+    #[test]
+    fn apply_profile_to_messages_backfills_missing_author_fields_without_overwriting() {
+        let store = ColaStore::new_demo();
+        let st = store.inner.lock();
+        let mut msg = st.messages[0].clone();
+        msg.author_did = "did:plc:unknown".into();
+        msg.author.display_name = "did:plc:unknown".into();
+        msg.author.handle = "".into();
+        msg.author.avatar_url = None;
+
+        let mut already_hydrated = msg.clone();
+        already_hydrated.author.display_name = "Existing Name".into();
+        already_hydrated.author.handle = "existing.bsky.social".into();
+        already_hydrated.author.avatar_url = Some("https://cdn.example/existing.png".into());
+
+        let profile = ActorProfileSummary {
+            did: "did:plc:unknown".into(),
+            handle: "alice.bsky.social".into(),
+            display_name: "Alice".into(),
+            avatar_url: Some("https://cdn.example/alice.png".into()),
+            description: String::new(),
+            pronouns: String::new(),
+            accent_color: None,
+            banner_color: None,
+            sync_bluesky: false,
+            online_state: "online".into(),
+            status_text: String::new(),
+            status_emoji: String::new(),
+        };
+
+        let mut list = vec![msg, already_hydrated];
+        assert!(apply_profile_to_messages(&mut list, &profile));
+        assert_eq!(list[0].author.display_name, "Alice");
+        assert_eq!(list[0].author.handle, "alice.bsky.social");
+        assert_eq!(
+            list[0].author.avatar_url.as_deref(),
+            Some("https://cdn.example/alice.png")
+        );
+        // Existing hydrated values are preserved.
+        assert_eq!(list[1].author.display_name, "Existing Name");
+        assert_eq!(list[1].author.handle, "existing.bsky.social");
+        assert_eq!(
+            list[1].author.avatar_url.as_deref(),
+            Some("https://cdn.example/existing.png")
+        );
+        // Second pass is a no-op.
+        assert!(!apply_profile_to_messages(&mut list, &profile));
+    }

@@ -34,7 +34,8 @@ use cola_ui_models::{
     ReactorModel, ReplyBannerModel,
     ReplyQuoteModel, RichTextSpanModel, ScreenPoint, SheetAction, SheetDetent, SheetPayload,
     SpaceAdminPermissionsModel, SpaceCategoryModel, SpaceInvitationModel, SpaceRoleModel,
-    SpaceSummaryModel, StatusBarStyle, ThreadSummaryModel, UiAction, ViewSnapshot,
+    SpaceSummaryModel, StatusBarStyle, ThreadPreviewModel, ThreadSummaryModel, UiAction,
+    ViewSnapshot,
 };
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -199,6 +200,7 @@ struct InnerState {
     cached_custom_emojis: Option<(u64, String, Vec<CustomEmojiModel>)>,
     cached_emoji_packs: Option<(u64, String, Vec<EmojiPackModel>)>,
     profile_cache: HashMap<String, ActorProfileSummary>,
+    profile_hydrate_in_flight: HashSet<String>,
     typing_by_channel: HashMap<String, Vec<(String, std::time::Instant)>>,
     last_typing_sent: Option<(String, std::time::Instant)>,
     invite_cache: HashMap<String, InvitationDetails>,
@@ -837,6 +839,11 @@ impl InnerState {
                 false
             };
             let anchored_thread = anchored_by_rkey.get(msg.id.as_str()).copied();
+            let last_thread_message = anchored_thread.and_then(|t| {
+                self.messages_by_channel
+                    .get(&t.id)
+                    .and_then(|list| list.last())
+            });
             let (delivery_state, delivery_error) = self
                 .outgoing_messages
                 .get(&msg.id)
@@ -850,6 +857,7 @@ impl InnerState {
                 delivery_state,
                 delivery_error,
                 anchored_thread,
+                last_thread_message,
                 &self.media_cache,
                 &self.emoji_registry,
             ));
@@ -1782,6 +1790,7 @@ impl InnerState {
     }
 
     fn to_workspace_cache(&self) -> WorkspaceCache {
+        const MAX_PERSISTED_EMOJIS: usize = 512;
         let mut muted_space_ids: Vec<String> = self.muted_spaces.iter().cloned().collect();
         muted_space_ids.sort();
         let mut muted_channel_ids: Vec<String> = self.muted_channels.iter().cloned().collect();
@@ -1791,6 +1800,33 @@ impl InnerState {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        let mut cached_emojis =
+            Vec::with_capacity(self.emoji_registry.len().min(MAX_PERSISTED_EMOJIS));
+        let mut seen_emojis = HashSet::new();
+        for uri in &self.library_emoji_uris {
+            if cached_emojis.len() >= MAX_PERSISTED_EMOJIS {
+                break;
+            }
+            if let Some(em) = self.emoji_registry.get(uri) {
+                if seen_emojis.insert(em.uri.as_str()) {
+                    cached_emojis.push(em.clone());
+                }
+            }
+        }
+        if cached_emojis.len() < MAX_PERSISTED_EMOJIS {
+            let mut rest: Vec<&CustomEmoji> = self
+                .emoji_registry
+                .values()
+                .filter(|em| !seen_emojis.contains(em.uri.as_str()))
+                .collect();
+            rest.sort_by(|a, b| a.uri.cmp(&b.uri));
+            for em in rest {
+                if cached_emojis.len() >= MAX_PERSISTED_EMOJIS {
+                    break;
+                }
+                cached_emojis.push(em.clone());
+            }
+        }
         WorkspaceCache {
             spaces: self.spaces.clone(),
             channels_by_space: self
@@ -1813,6 +1849,7 @@ impl InnerState {
             reaction_usage: self.reaction_usage.clone(),
             last_channel_by_space,
             animate_gifs: self.animate_gifs,
+            cached_emojis,
         }
     }
 
@@ -1932,6 +1969,7 @@ pub struct ColaStore {
     live_sync_url: Mutex<String>,
     live_sync_aud: Mutex<String>,
     live_sync_connected_once: AtomicBool,
+    media_flush_pending: AtomicBool,
     host_notifier: Mutex<Option<HostNotifier>>,
     gpui_wake_tx: async_channel::Sender<()>,
     gpui_wake_rx: async_channel::Receiver<()>,
@@ -1986,6 +2024,10 @@ impl ColaStore {
                         .into_iter()
                         .collect();
                     state.animate_gifs = cached_workspace.animate_gifs;
+                    for em in cached_workspace.cached_emojis {
+                        state.emoji_registry.insert(em.uri.clone(), em);
+                    }
+                    state.invalidate_emoji_cache();
 
                     if !cached_workspace.spaces.is_empty() {
                         state.auth_status = AuthStatus::SignedIn;
@@ -2076,6 +2118,7 @@ impl ColaStore {
             cached_custom_emojis: None,
             cached_emoji_packs: None,
             profile_cache: HashMap::new(),
+            profile_hydrate_in_flight: HashSet::new(),
             typing_by_channel: HashMap::new(),
             last_typing_sent: None,
             invite_cache: HashMap::new(),
@@ -2208,6 +2251,7 @@ impl ColaStore {
             live_sync_url: Mutex::new(String::new()),
             live_sync_aud: Mutex::new(String::new()),
             live_sync_connected_once: AtomicBool::new(false),
+            media_flush_pending: AtomicBool::new(false),
             host_notifier: Mutex::new(None),
             gpui_wake_tx,
             gpui_wake_rx,
@@ -2222,24 +2266,53 @@ impl ColaStore {
         self.media_cache.get(url)
     }
 
-    /// Return cached media immediately if available, or enqueue a background fetch that
-    /// refreshes the snapshot and wakes GPUI + native hosts when ready.
-    pub fn request_media(self: &Arc<Self>, url: &str) -> Option<CachedMedia> {
-        if let Some(hit) = self.media_cache.get(url) {
-            return Some(hit);
+    fn schedule_media_snapshot_flush(self: &Arc<Self>) {
+        if self
+            .media_flush_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
         }
         let store = Arc::clone(self);
-        self.media_cache.fetch_if_needed(
-            url.to_string(),
-            Arc::new(move || {
+        let spawned = std::thread::Builder::new()
+            .name("colibri-media-flush".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                store.media_flush_pending.store(false, Ordering::Release);
                 {
                     let mut state = store.inner.lock();
                     state.refresh_open_sheet_media_paths();
                     state.commit_snapshot();
                 }
                 store.wake_both();
-            }),
-        );
+            });
+        if spawned.is_err() {
+            self.media_flush_pending.store(false, Ordering::Release);
+            {
+                let mut state = self.inner.lock();
+                state.refresh_open_sheet_media_paths();
+                state.commit_snapshot();
+            }
+            self.wake_both();
+        }
+    }
+
+    fn media_loaded_callback(self: &Arc<Self>) -> Arc<dyn Fn() + Send + Sync> {
+        let store = Arc::clone(self);
+        Arc::new(move || {
+            store.schedule_media_snapshot_flush();
+        })
+    }
+
+    /// Return cached media immediately if available, or enqueue a background fetch that
+    /// refreshes the snapshot and wakes GPUI + native hosts when ready.
+    pub fn request_media(self: &Arc<Self>, url: &str) -> Option<CachedMedia> {
+        if let Some(hit) = self.media_cache.get(url) {
+            return Some(hit);
+        }
+        self.media_cache
+            .fetch_if_needed(url.to_string(), self.media_loaded_callback());
         None
     }
 
@@ -2257,19 +2330,21 @@ impl ColaStore {
             }
         };
 
-        push_unique(state.session.avatar_url());
-        for s in &state.spaces {
-            push_unique(s.icon_url.as_deref());
-            push_unique(s.banner_url.as_deref());
-        }
-        for m in &state.messages {
+        for m in state.messages.iter().rev() {
             push_unique(m.author.avatar_url.as_deref());
             if let Some(r) = &m.reply_to {
                 push_unique(r.author_avatar_url.as_deref());
             }
-            if let Some(att) = &m.attachment {
+            let atts: Vec<&Attachment> = if !m.attachments.is_empty() {
+                m.attachments.iter().collect()
+            } else {
+                m.attachment.iter().collect()
+            };
+            for att in atts {
                 if att.kind == AttachmentKind::Image {
                     push_unique(att.preview_url.as_deref().or(att.url.as_deref()));
+                } else if att.kind == AttachmentKind::Video {
+                    push_unique(att.preview_url.as_deref());
                 } else if att.kind == AttachmentKind::Link {
                     push_unique(att.preview_url.as_deref());
                     push_unique(att.author_avatar_url.as_deref());
@@ -2297,6 +2372,11 @@ impl ColaStore {
                     );
                 }
             }
+        }
+        push_unique(state.session.avatar_url());
+        for s in &state.spaces {
+            push_unique(s.icon_url.as_deref());
+            push_unique(s.banner_url.as_deref());
         }
         for em in state.snapshot.custom_emojis.iter().take(48) {
             push_unique(em.image_url.as_deref());
@@ -2348,15 +2428,7 @@ impl ColaStore {
         if urls.is_empty() {
             return;
         }
-        let store = Arc::clone(self);
-        let on_loaded: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            {
-                let mut state = store.inner.lock();
-                state.refresh_open_sheet_media_paths();
-                state.commit_snapshot();
-            }
-            store.wake_both();
-        });
+        let on_loaded = self.media_loaded_callback();
         for url in urls {
             self.media_cache
                 .fetch_if_needed(url, Arc::clone(&on_loaded));
@@ -2813,6 +2885,7 @@ impl ColaStore {
                     }
 
                     hydrate_missing_emojis(&client, &store, &initial_messages);
+                    hydrate_missing_profiles(&client, &store, &initial_messages);
                     discover_packs_from_messages(&client, &store, &initial_messages);
 
                     let (workspace_to_save, read_job) = {
@@ -3082,6 +3155,7 @@ impl ColaStore {
         next_cursor: Option<String>,
     ) {
         hydrate_missing_emojis(client, store, &messages);
+        hydrate_missing_profiles(client, store, &messages);
         let mut urls = Vec::new();
         for msg in &messages {
             if let Some(u) = &msg.author.avatar_url {
@@ -3121,15 +3195,7 @@ impl ColaStore {
         if urls.is_empty() {
             return;
         }
-        let store = Arc::clone(self);
-        let on_loaded: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            {
-                let mut state = store.inner.lock();
-                state.refresh_open_sheet_media_paths();
-                state.commit_snapshot();
-            }
-            store.wake_both();
-        });
+        let on_loaded = self.media_loaded_callback();
         for url in urls {
             self.media_cache
                 .fetch_if_needed(url, Arc::clone(&on_loaded));
@@ -3235,9 +3301,14 @@ impl ColaStore {
                                 ..Default::default()
                             }
                         }
-                        LiveSyncUpdate::Disconnected(_) => {
+                        LiveSyncUpdate::Disconnected(reason) => {
                             if state.auth_status == AuthStatus::SignedIn {
                                 state.connection_status = ConnectionStatus::Offline;
+                                if reason.contains("invalid_grant") {
+                                    state.feed_banner = Some(
+                                        "Session expired. Sign out and sign in again.".to_string(),
+                                    );
+                                }
                                 state.commit_snapshot();
                                 LiveSyncOutcome {
                                     changed: true,
@@ -3312,6 +3383,7 @@ impl ColaStore {
                     let msgs = outcome.missing_emoji_msgs;
                     std::thread::spawn(move || {
                         hydrate_missing_emojis(&c, &s, &msgs);
+                        hydrate_missing_profiles(&c, &s, &msgs);
                         {
                             let mut state = s.inner.lock();
                             state.refresh_open_sheet_media_paths();

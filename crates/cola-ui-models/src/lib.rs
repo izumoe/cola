@@ -1275,6 +1275,13 @@ pub enum DeliveryStateModel {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadPreviewModel {
+    #[serde(default)]
+    pub author: Option<String>,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeedItemModel {
     pub id: String,
     pub author: AuthorModel,
@@ -1292,6 +1299,8 @@ pub struct FeedItemModel {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub thread_name: Option<String>,
+    #[serde(default)]
+    pub thread_preview: Option<ThreadPreviewModel>,
     pub bridged_label: Option<String>,
     pub is_mine: bool,
     #[serde(default)]
@@ -1910,6 +1919,10 @@ mod tests {
                     thread_reply_count: 0,
                     thread_id: Some("thread-1".into()),
                     thread_name: Some("Topic".into()),
+                    thread_preview: Some(ThreadPreviewModel {
+                        author: Some("Alice".into()),
+                        preview: "Latest reply".into(),
+                    }),
                     bridged_label: None,
                     is_mine: false,
                     edited: true,

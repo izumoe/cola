@@ -101,10 +101,11 @@ impl InnerState {
                 channel_id,
                 message,
             } => {
-                let mut matched_active = false;
+                let mut updated_cached = false;
                 if let Some(cached) = self.messages_by_channel.get_mut(&channel_id) {
                     if let Some(slot) = cached.iter_mut().find(|m| m.id == message.id) {
                         *slot = message.clone();
+                        updated_cached = true;
                     }
                 }
                 if self.active_channel_id == channel_id {
@@ -120,14 +121,18 @@ impl InnerState {
                         self.commit_snapshot();
                         out.changed = true;
                         out.needs_media = true;
-                        matched_active = true;
                     }
+                } else if updated_cached && self.is_thread_anchored_in_active_channel(&channel_id) {
+                    self.commit_snapshot();
+                    out.changed = true;
                 }
-                let _ = matched_active;
             }
             LiveSyncUpdate::MessageDeleted { channel_id, rkey } => {
+                let mut deleted_cached = false;
                 if let Some(cached) = self.messages_by_channel.get_mut(&channel_id) {
+                    let before = cached.len();
                     cached.retain(|m| m.id != rkey);
+                    deleted_cached = cached.len() != before;
                 }
                 if self.active_channel_id == channel_id {
                     let before = self.messages.len();
@@ -136,6 +141,9 @@ impl InnerState {
                         self.commit_snapshot();
                         out.changed = true;
                     }
+                } else if deleted_cached && self.is_thread_anchored_in_active_channel(&channel_id) {
+                    self.commit_snapshot();
+                    out.changed = true;
                 }
             }
             LiveSyncUpdate::ReactionChanged {
@@ -889,6 +897,19 @@ impl InnerState {
             }
         }
         out
+    }
+
+    fn is_thread_anchored_in_active_channel(&self, thread_id: &str) -> bool {
+        self.threads_by_space
+            .get(&self.active_space_id)
+            .is_some_and(|list| {
+                list.iter().any(|t| {
+                    t.id == thread_id
+                        && t.anchor
+                            .as_ref()
+                            .is_some_and(|a| a.space == self.active_channel_id)
+                })
+            })
     }
 
     pub(super) fn apply_actor_preferences(&mut self, prefs: ActorPreferences) {

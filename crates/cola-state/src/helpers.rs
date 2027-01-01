@@ -246,9 +246,26 @@ pub(super) fn hydrate_missing_emojis_for_facets<'a>(
     }
 
     if !inline_entries.is_empty() {
-        let mut state = store.inner.lock();
-        for em in inline_entries {
-            state.emoji_registry.entry(em.uri.clone()).or_insert(em);
+        let cache = {
+            let mut state = store.inner.lock();
+            let mut inserted = false;
+            for em in inline_entries {
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    state.emoji_registry.entry(em.uri.clone())
+                {
+                    slot.insert(em);
+                    inserted = true;
+                }
+            }
+            if inserted {
+                state.invalidate_emoji_cache();
+                Some(state.to_workspace_cache())
+            } else {
+                None
+            }
+        };
+        if let Some(cache) = cache {
+            store.save_workspace_cache_async(cache);
         }
     }
 
@@ -258,12 +275,170 @@ pub(super) fn hydrate_missing_emojis_for_facets<'a>(
 
     if let Ok(fetched) = client.get_emojis(&missing_uris) {
         if !fetched.is_empty() {
-            let mut state = store.inner.lock();
-            for em in fetched {
-                state.emoji_registry.insert(em.uri.clone(), em);
-            }
-            state.invalidate_emoji_cache();
+            let cache = {
+                let mut state = store.inner.lock();
+                for em in fetched {
+                    state.emoji_registry.insert(em.uri.clone(), em);
+                }
+                state.invalidate_emoji_cache();
+                state.to_workspace_cache()
+            };
+            store.save_workspace_cache_async(cache);
         }
+    }
+}
+
+pub(super) fn apply_profile_to_messages(
+    messages: &mut [Message],
+    profile: &ActorProfileSummary,
+) -> bool {
+    let mut changed = false;
+    let display = if !profile.display_name.trim().is_empty() {
+        profile.display_name.as_str()
+    } else if !profile.handle.trim().is_empty() {
+        profile.handle.as_str()
+    } else {
+        profile.did.as_str()
+    };
+    for msg in messages {
+        if msg.author_did != profile.did {
+            continue;
+        }
+        if (msg.author.display_name.trim().is_empty() || msg.author.display_name == profile.did)
+            && msg.author.display_name != display
+        {
+            msg.author.display_name = display.to_string();
+            changed = true;
+        }
+        if !profile.handle.trim().is_empty()
+            && (msg.author.handle.trim().is_empty() || msg.author.handle == profile.did)
+            && msg.author.handle != profile.handle
+        {
+            msg.author.handle = profile.handle.clone();
+            changed = true;
+        }
+        if msg.author.avatar_url.is_none() && profile.avatar_url.is_some() {
+            msg.author.avatar_url = profile.avatar_url.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(super) fn hydrate_missing_profiles(
+    client: &ColibriClient,
+    store: &Arc<ColaStore>,
+    messages: &[Message],
+) {
+    const MAX_PROFILES_PER_PASS: usize = 24;
+    const MAX_IN_FLIGHT_TRACKED: usize = 512;
+
+    let (missing_dids, patched_from_cache) = {
+        let mut state = store.inner.lock();
+        let mut patched = false;
+        if !state.profile_cache.is_empty() {
+            let cached_list: Vec<ActorProfileSummary> = state.profile_cache.values().cloned().collect();
+            for p in &cached_list {
+                patched |= apply_profile_to_messages(&mut state.messages, p);
+                for list in state.messages_by_channel.values_mut() {
+                    patched |= apply_profile_to_messages(list, p);
+                }
+            }
+            if patched {
+                state.commit_snapshot();
+            }
+        }
+
+        let member_dids: HashSet<String> = state
+            .active_members()
+            .iter()
+            .map(|m| m.did.clone())
+            .collect();
+        let mut missing = Vec::new();
+        let mut seen = HashSet::new();
+
+        for msg in messages {
+            if missing.len() >= MAX_PROFILES_PER_PASS {
+                break;
+            }
+            let needs_author = msg.author_did.starts_with("did:")
+                && (msg.author.display_name.trim().is_empty()
+                    || msg.author.display_name == msg.author_did
+                    || msg.author.handle.trim().is_empty()
+                    || msg.author.handle == msg.author_did
+                    || msg.author.avatar_url.is_none());
+            if needs_author
+                && !state.profile_cache.contains_key(&msg.author_did)
+                && !state.profile_hydrate_in_flight.contains(&msg.author_did)
+                && seen.insert(msg.author_did.clone())
+            {
+                missing.push(msg.author_did.clone());
+            }
+            for facet in &msg.facets {
+                for feat in &facet.features {
+                    if missing.len() >= MAX_PROFILES_PER_PASS {
+                        break;
+                    }
+                    if let FacetFeature::Mention { did } = feat {
+                        if did.starts_with("did:")
+                            && !member_dids.contains(did)
+                            && !state.profile_cache.contains_key(did)
+                            && !state.profile_hydrate_in_flight.contains(did)
+                            && seen.insert(did.clone())
+                        {
+                            missing.push(did.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if state.profile_hydrate_in_flight.len() > MAX_IN_FLIGHT_TRACKED {
+            state.profile_hydrate_in_flight.clear();
+        }
+        for did in &missing {
+            state.profile_hydrate_in_flight.insert(did.clone());
+        }
+        (missing, patched)
+    };
+
+    if patched_from_cache {
+        store.wake_both();
+        store.queue_media_for_snapshot();
+    }
+
+    if missing_dids.is_empty() {
+        return;
+    }
+
+    let mut fetched = Vec::new();
+    for did in missing_dids {
+        if let Ok(profile) = client.get_actor_profile(&did) {
+            fetched.push(profile);
+        }
+    }
+    if fetched.is_empty() {
+        return;
+    }
+
+    let changed = {
+        let mut state = store.inner.lock();
+        let mut any_msg_changed = false;
+        for profile in fetched {
+            any_msg_changed |= apply_profile_to_messages(&mut state.messages, &profile);
+            for list in state.messages_by_channel.values_mut() {
+                any_msg_changed |= apply_profile_to_messages(list, &profile);
+            }
+            state.profile_cache.insert(profile.did.clone(), profile);
+        }
+        if any_msg_changed {
+            state.commit_snapshot();
+        }
+        any_msg_changed
+    };
+    if changed {
+        store.wake_both();
+        store.queue_media_for_snapshot();
     }
 }
 
@@ -516,6 +691,7 @@ pub(super) fn message_to_item_model(
     delivery_state: DeliveryStateModel,
     delivery_error: Option<String>,
     anchored_thread: Option<&ThreadSummary>,
+    last_thread_message: Option<&Message>,
     media_cache: &MediaCache,
     emoji_registry: &HashMap<String, CustomEmoji>,
 ) -> FeedItemModel {
@@ -599,6 +775,12 @@ pub(super) fn message_to_item_model(
             .unwrap_or(msg.thread_reply_count),
         thread_id: anchored_thread.map(|t| t.id.clone()),
         thread_name: anchored_thread.map(|t| t.name.clone()),
+        thread_preview: last_thread_message.and_then(|m| {
+            let preview = format_thread_preview(m)?;
+            let author =
+                (!m.author.display_name.is_empty()).then(|| m.author.display_name.clone());
+            Some(ThreadPreviewModel { author, preview })
+        }),
         bridged_label,
         is_mine: msg.is_mine,
         edited: msg.updated_at_iso.is_some(),
@@ -644,6 +826,59 @@ pub(super) fn message_to_detail_payload(
             .map(|b| format!("{} · {}", b.service, b.external_author)),
         is_mine: msg.is_mine,
         edited: msg.updated_at_iso.is_some(),
+    }
+}
+
+pub(super) fn format_thread_preview(msg: &Message) -> Option<String> {
+    const MAX_CHARS: usize = 120;
+    let mut out = String::new();
+    let mut chars_used = 0usize;
+    let mut truncated = false;
+
+    for word in msg.text.split_whitespace() {
+        let sep = usize::from(!out.is_empty());
+        let remaining = MAX_CHARS.saturating_sub(chars_used + sep);
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        if sep > 0 {
+            out.push(' ');
+            chars_used += 1;
+        }
+        let mut word_chars = word.chars();
+        for ch in word_chars.by_ref().take(remaining) {
+            out.push(ch);
+            chars_used += 1;
+        }
+        if word_chars.next().is_some() {
+            truncated = true;
+            break;
+        }
+    }
+
+    if !out.is_empty() {
+        if truncated {
+            if chars_used == MAX_CHARS {
+                out.pop();
+            }
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            out.push('…');
+        }
+        return Some(out);
+    }
+
+    let att_count = if !msg.attachments.is_empty() {
+        msg.attachments.len()
+    } else {
+        usize::from(msg.attachment.is_some())
+    };
+    match att_count {
+        0 => None,
+        1 => Some("Sent an attachment".to_string()),
+        n => Some(format!("Sent {n} attachments")),
     }
 }
 
