@@ -55,3 +55,6 @@ opt-level = 2
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+[patch.crates-io]
+accesskit_android = { path = "vendor/accesskit_android" }
