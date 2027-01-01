@@ -2590,22 +2590,6 @@ enum HostEvent: Encodable {
     }
 }
 
-private final class BridgeWeakBox {
-    weak var bridge: ColaBridge?
-
-    init(bridge: ColaBridge) {
-        self.bridge = bridge
-    }
-}
-
-private func colaNotifyTrampoline(_ ctx: UnsafeMutableRawPointer?) {
-    guard let ctx else { return }
-    let box = Unmanaged<BridgeWeakBox>.fromOpaque(ctx).takeUnretainedValue()
-    DispatchQueue.main.async {
-        box.bridge?.drainUpdates()
-    }
-}
-
 struct VideoPlayerTarget: Identifiable, Equatable {
     let id = UUID()
     let url: URL
@@ -2618,5 +2602,3 @@ struct ImageLightboxTarget: Identifiable, Equatable {
     let title: String
     let alt: String?
 }
-
-@MainActor

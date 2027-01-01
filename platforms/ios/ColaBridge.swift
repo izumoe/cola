@@ -4,6 +4,23 @@ import Foundation
 import UIKit
 
 
+private final class BridgeWeakBox {
+    weak var bridge: ColaBridge?
+
+    init(bridge: ColaBridge) {
+        self.bridge = bridge
+    }
+}
+
+private func colaNotifyTrampoline(_ ctx: UnsafeMutableRawPointer?) {
+    guard let ctx else { return }
+    let box = Unmanaged<BridgeWeakBox>.fromOpaque(ctx).takeUnretainedValue()
+    DispatchQueue.main.async {
+        box.bridge?.drainUpdates()
+    }
+}
+
+@MainActor
 final class ColaBridge: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     @Published private(set) var snapshot: ViewSnapshot = .default
     @Published var pendingContextMenu: (id: String, items: [ContextMenuItem], anchor: ScreenPoint)?
