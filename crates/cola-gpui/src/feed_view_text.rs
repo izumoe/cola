@@ -345,6 +345,13 @@ impl ColaFeedView {
         }
     }
 
+    pub(super) fn is_custom_emoji_pending(&self, url: Option<&str>, uri: Option<&str>) -> bool {
+        match url {
+            Some(u) => !self.failed_images.contains(u),
+            None => uri.is_some(),
+        }
+    }
+
     pub(super) fn render_clickable_custom_emoji(
         &self,
         id: String,
@@ -538,7 +545,7 @@ impl ColaFeedView {
         let body = item.body.as_str();
         let body_len = body.len();
 
-        let decoded_emoji_spans: Vec<(&RichTextSpanModel, &Arc<RenderImage>)> = item
+        let decoded_emoji_spans: Vec<(&RichTextSpanModel, Option<&Arc<RenderImage>>)> = item
             .rich_spans
             .iter()
             .filter_map(|span| {
@@ -549,8 +556,16 @@ impl ColaFeedView {
                 {
                     return None;
                 }
-                let url = span.custom_emoji_url.as_deref()?;
-                let img_ref = self.decoded_images.get(url)?;
+                if !self.is_custom_emoji_pending(
+                    span.custom_emoji_url.as_deref(),
+                    span.custom_emoji_uri.as_deref(),
+                ) {
+                    return None;
+                }
+                let img_ref = span
+                    .custom_emoji_url
+                    .as_deref()
+                    .and_then(|u| self.decoded_images.get(u));
                 Some((span, img_ref))
             })
             .collect();
@@ -560,7 +575,7 @@ impl ColaFeedView {
         enum JumboEntry<'a> {
             Custom {
                 span: &'a RichTextSpanModel,
-                img: &'a Arc<RenderImage>,
+                img: Option<&'a Arc<RenderImage>>,
                 raw: &'a str,
             },
             Unicode(&'a str),
@@ -596,7 +611,7 @@ impl ColaFeedView {
             }
             jumbo_entries.push(JumboEntry::Custom {
                 span,
-                img: render_img,
+                img: *render_img,
                 raw: &body[span.byte_start..span.byte_end],
             });
             if jumbo_entries.len() > 6 {
@@ -621,7 +636,7 @@ impl ColaFeedView {
                 match entry {
                     JumboEntry::Custom {
                         span,
-                        img: rimg,
+                        img: Some(rimg),
                         raw,
                     } => {
                         row = row.child(self.render_clickable_custom_emoji(
@@ -632,6 +647,17 @@ impl ColaFeedView {
                             raw,
                             view_entity,
                         ));
+                    }
+                    JumboEntry::Custom { img: None, .. } => {
+                        row = row.child(
+                            div()
+                                .w(px(44.0))
+                                .h(px(44.0))
+                                .mx(px(1.0))
+                                .rounded(px(10.0))
+                                .bg(palette.embed_bg)
+                                .flex_shrink_0(),
+                        );
                     }
                     JumboEntry::Unicode(g) => {
                         if let Some(noto_img) = crate::emoji::rasterize_unicode_emoji(g) {
@@ -789,9 +815,10 @@ impl ColaFeedView {
             let line_text = line.line_text;
             let line_spans = &line.line_spans;
             let has_line_custom_emoji = line_spans.iter().any(|s| {
-                s.custom_emoji_url
-                    .as_deref()
-                    .is_some_and(|u| self.decoded_images.contains_key(u))
+                self.is_custom_emoji_pending(
+                    s.custom_emoji_url.as_deref(),
+                    s.custom_emoji_uri.as_deref(),
+                )
             });
             let has_line_unicode_emoji = Self::line_has_raster_unicode_emoji(line_text);
             let has_line_special_spans = line_spans.iter().any(|s| {
@@ -934,6 +961,20 @@ impl ColaFeedView {
                             slice,
                             view_entity,
                         ));
+                        ce_ix += 1;
+                    } else if self.is_custom_emoji_pending(
+                        span.custom_emoji_url.as_deref(),
+                        span.custom_emoji_uri.as_deref(),
+                    ) {
+                        row = row.child(
+                            div()
+                                .w(px(22.0))
+                                .h(px(22.0))
+                                .mx(px(1.0))
+                                .rounded(px(5.0))
+                                .bg(palette.embed_bg)
+                                .flex_shrink_0(),
+                        );
                         ce_ix += 1;
                     } else if span.link_url.is_none() && Self::line_has_raster_unicode_emoji(slice)
                     {
@@ -1437,13 +1478,15 @@ impl ColaFeedView {
                         .unwrap_or_else(|| "Bluemoji Pack".to_string());
                     let is_followed = matched_pack.as_ref().is_some_and(|p| p.is_followed);
 
-                    let mut previews: Vec<Arc<RenderImage>> = Vec::new();
+                    let mut previews: Vec<Option<Arc<RenderImage>>> = Vec::new();
                     let mut total_emojis = 0usize;
                     if let Some(pack) = matched_pack {
                         total_emojis = pack.total_emojis;
                         for u in pack.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
                             if let Some(img_ref) = self.decoded_images.get(&u) {
-                                previews.push(Arc::clone(img_ref));
+                                previews.push(Some(Arc::clone(img_ref)));
+                            } else if !self.failed_images.contains(&u) {
+                                previews.push(None);
                             }
                         }
                     }
@@ -1542,31 +1585,42 @@ impl ColaFeedView {
                             .flex_wrap()
                             .items_center()
                             .gap(px(6.0));
-                        for (p_idx, img_ref) in previews.into_iter().enumerate() {
-                            let preview_img = img(ImageSource::Render(img_ref))
-                                .max_w(px(28.0))
-                                .max_h(px(28.0))
-                                .object_fit(ObjectFit::Contain);
-                            let preview_el = if self.snapshot.animate_gifs {
-                                preview_img
-                                    .id(SharedString::from(format!(
-                                        "pack-em-{}-{}-{}",
-                                        item.id, idx, p_idx
-                                    )))
-                                    .into_any_element()
+                        for (p_idx, img_ref_opt) in previews.into_iter().enumerate() {
+                            if let Some(img_ref) = img_ref_opt {
+                                let preview_img = img(ImageSource::Render(img_ref))
+                                    .max_w(px(28.0))
+                                    .max_h(px(28.0))
+                                    .object_fit(ObjectFit::Contain);
+                                let preview_el = if self.snapshot.animate_gifs {
+                                    preview_img
+                                        .id(SharedString::from(format!(
+                                            "pack-em-{}-{}-{}",
+                                            item.id, idx, p_idx
+                                        )))
+                                        .into_any_element()
+                                } else {
+                                    preview_img.into_any_element()
+                                };
+                                preview_row = preview_row.child(
+                                    div()
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .child(preview_el),
+                                );
                             } else {
-                                preview_img.into_any_element()
-                            };
-                            preview_row = preview_row.child(
-                                div()
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .child(preview_el),
-                            );
+                                preview_row = preview_row.child(
+                                    div()
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .rounded(px(6.0))
+                                        .bg(palette.embed_border)
+                                        .flex_shrink_0(),
+                                );
+                            }
                         }
                         if extra > 0 {
                             preview_row = preview_row.child(

@@ -485,7 +485,7 @@ impl ColaFeedView {
 
     fn ensure_media_decoded(&mut self, cx: &mut Context<Self>) {
         let mut invite_icon_keep: HashSet<String> = HashSet::new();
-        if self.decoded_images.len() > 256 {
+        if self.decoded_images.len() > 512 {
             let mut keep: HashSet<&str> = HashSet::new();
             for item in &self.snapshot.items {
                 if let Some(u) = item.author.avatar_url.as_deref() {
@@ -638,7 +638,26 @@ impl ColaFeedView {
             self.failed_images.clear();
         }
         let mut urls: Vec<String> = Vec::new();
-        for item in &self.snapshot.items {
+        let total_items = self.snapshot.items.len();
+        let visible_window = 24usize;
+        let viewport_h = f32::from(self.list_state.viewport_bounds().size.height);
+        let (vis_start, vis_end) = if viewport_h <= 1.0 {
+            (total_items.saturating_sub(visible_window), total_items)
+        } else {
+            let start = self
+                .list_state
+                .logical_scroll_top()
+                .item_ix
+                .saturating_sub(1)
+                .min(total_items);
+            (start, (start + visible_window).min(total_items))
+        };
+        let ordered_indices = (vis_start..vis_end)
+            .rev()
+            .chain(vis_end..total_items)
+            .chain((0..vis_start).rev());
+        for idx in ordered_indices {
+            let item = &self.snapshot.items[idx];
             if let Some(u) = &item.author.avatar_url {
                 if !self.decoded_images.contains_key(u) && !self.failed_images.contains(u) {
                     urls.push(u.clone());
@@ -669,6 +688,21 @@ impl ColaFeedView {
                                 urls.push(u.clone());
                             }
                         }
+                    } else if att.kind == AttachmentKindModel::Link {
+                        if let Some(u) = att.preview_url.as_ref() {
+                            if !self.decoded_images.contains_key(u)
+                                && !self.failed_images.contains(u)
+                            {
+                                urls.push(u.clone());
+                            }
+                        }
+                        if let Some(u) = att.author_avatar_url.as_ref() {
+                            if !self.decoded_images.contains_key(u)
+                                && !self.failed_images.contains(u)
+                            {
+                                urls.push(u.clone());
+                            }
+                        }
                     }
                 }
             } else if let Some(att) = &item.attachment {
@@ -680,6 +714,17 @@ impl ColaFeedView {
                     }
                 } else if att.kind == AttachmentKindModel::Video {
                     if let Some(u) = att.preview_url.as_ref() {
+                        if !self.decoded_images.contains_key(u) && !self.failed_images.contains(u) {
+                            urls.push(u.clone());
+                        }
+                    }
+                } else if att.kind == AttachmentKindModel::Link {
+                    if let Some(u) = att.preview_url.as_ref() {
+                        if !self.decoded_images.contains_key(u) && !self.failed_images.contains(u) {
+                            urls.push(u.clone());
+                        }
+                    }
+                    if let Some(u) = att.author_avatar_url.as_ref() {
                         if !self.decoded_images.contains_key(u) && !self.failed_images.contains(u) {
                             urls.push(u.clone());
                         }
@@ -920,7 +965,7 @@ impl ColaFeedView {
             ))
         };
 
-        let mut intro = div()
+        let intro = div()
             .px(px(16.0))
             .pt(px(12.0))
             .pb(px(14.0))
@@ -958,22 +1003,6 @@ impl ColaFeedView {
                     .text_color(palette.text_muted)
                     .child(subtitle),
             );
-
-        if let Some(banner) = &self.snapshot.feed_banner {
-            intro = intro.child(
-                div()
-                    .mt(px(6.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(palette.banner_bg)
-                    .border_1()
-                    .border_color(palette.banner_border)
-                    .text_size(px(12.0))
-                    .text_color(palette.text_primary)
-                    .child(SharedString::from(banner.clone())),
-            );
-        }
 
         let mut wrapper = div()
             .w_full()
@@ -1130,6 +1159,24 @@ impl Render for ColaFeedView {
                     .child(virtual_list),
             )
             .child(overscroll_capture_overlay)
+            .when_some(self.snapshot.feed_banner.clone(), |el, banner| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(insets.top + 8.0))
+                        .left(px(12.0 + insets.left))
+                        .right(px(12.0 + insets.right))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(10.0))
+                        .bg(palette.banner_bg)
+                        .border_1()
+                        .border_color(palette.banner_border)
+                        .text_size(px(12.0))
+                        .text_color(palette.text_primary)
+                        .child(SharedString::from(banner)),
+                )
+            })
     }
 }
 

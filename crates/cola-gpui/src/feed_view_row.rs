@@ -1,6 +1,133 @@
 use super::*;
 
 impl ColaFeedView {
+    fn render_thread_card(
+        &self,
+        item: &FeedItemModel,
+        palette: ColaPalette,
+        view_entity: &Entity<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let title_label = item
+            .thread_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| SharedString::from(s.to_string()))
+            .unwrap_or_else(|| SharedString::from("Thread"));
+        let count_label = match item.thread_reply_count {
+            0 => None,
+            1 => Some(SharedString::from("1 reply")),
+            n => Some(SharedString::from(format!("{n} replies"))),
+        };
+
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.accent)
+                    .child(title_label),
+            );
+
+        if let Some(cnt) = count_label {
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(11.0))
+                    .text_color(palette.text_muted)
+                    .child(cnt),
+            );
+        }
+
+        if item.thread_id.is_some() {
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.0))
+                    .text_color(palette.text_muted)
+                    .child("›"),
+            );
+        }
+
+        let mut card = div()
+            .id(SharedString::from(format!("thread-{}", item.id)))
+            .mt(px(5.0))
+            .max_w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(10.0))
+            .bg(palette.embed_bg)
+            .border_1()
+            .border_color(palette.embed_border)
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(header);
+
+        if let Some(tp) = item.thread_preview.as_ref() {
+            let mut preview_row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .min_w_0();
+            if let Some(author) = tp.author.as_deref() {
+                preview_row = preview_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(140.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_secondary)
+                        .child(SharedString::from(format!("{author}:"))),
+                );
+            }
+            preview_row = preview_row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.5))
+                    .text_color(palette.text_muted)
+                    .child(SharedString::from(tp.preview.clone())),
+            );
+            card = card.child(preview_row);
+        }
+
+        if let Some(thread_id) = item.thread_id.clone() {
+            let store_for_thread = Arc::clone(&self.store);
+            let view_for_thread = view_entity.clone();
+            card = card.on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                cx.stop_propagation();
+                view_for_thread.update(cx, |view, cx| {
+                    view.clear_pressed_message(cx);
+                });
+                store_for_thread.dispatch_canvas_intent(CanvasIntent::OpenThread {
+                    thread_id: thread_id.clone(),
+                });
+            });
+        }
+
+        card
+    }
+
     pub(super) fn render_message_row(
         &self,
         item: &FeedItemModel,
@@ -180,19 +307,19 @@ impl ColaFeedView {
             item.attachment.iter().collect()
         };
 
-        let mut decoded_images_atts: Vec<(usize, &AttachmentCardModel, &Arc<RenderImage>)> =
+        let mut decoded_images_atts: Vec<(usize, &AttachmentCardModel, Option<&Arc<RenderImage>>)> =
             Vec::new();
         let mut other_atts: Vec<(usize, &AttachmentCardModel)> = Vec::new();
         for (idx, att) in all_atts.into_iter().enumerate() {
             if att.kind == AttachmentKindModel::Image {
-                if let Some(render_img) = att
-                    .preview_url
-                    .as_deref()
-                    .or(att.url.as_deref())
-                    .and_then(|u| self.decoded_images.get(u))
-                {
-                    decoded_images_atts.push((idx, att, render_img));
-                    continue;
+                if let Some(u) = att.preview_url.as_deref().or(att.url.as_deref()) {
+                    if let Some(render_img) = self.decoded_images.get(u) {
+                        decoded_images_atts.push((idx, att, Some(render_img)));
+                        continue;
+                    } else if !self.failed_images.contains(u) {
+                        decoded_images_atts.push((idx, att, None));
+                        continue;
+                    }
                 }
             }
             other_atts.push((idx, att));
@@ -207,7 +334,7 @@ impl ColaFeedView {
                 .flex_row()
                 .flex_wrap()
                 .gap(px(4.0));
-            for (idx, att, render_img) in decoded_images_atts {
+            for (idx, att, render_img_opt) in decoded_images_atts {
                 let spoiler_key = format!("att-sp:{}:{idx}", item.id);
                 let is_spoiler_hidden =
                     att.spoiler && !self.revealed_spoilers.contains(&spoiler_key);
@@ -217,22 +344,25 @@ impl ColaFeedView {
                     .w(px(136.0))
                     .h(px(136.0))
                     .rounded(px(8.0))
+                    .bg(palette.embed_bg)
                     .overflow_hidden()
                     .border_1()
                     .border_color(palette.embed_border);
-                let grid_img = img(ImageSource::Render(Arc::clone(render_img)))
-                    .w(px(136.0))
-                    .h(px(136.0))
-                    .rounded(px(8.0))
-                    .object_fit(ObjectFit::Cover);
-                let grid_el = if self.snapshot.animate_gifs {
-                    grid_img
-                        .id(SharedString::from(format!("att-img-{}-{idx}", item.id)))
-                        .into_any_element()
-                } else {
-                    grid_img.into_any_element()
-                };
-                tile = tile.child(grid_el);
+                if let Some(render_img) = render_img_opt {
+                    let grid_img = img(ImageSource::Render(Arc::clone(render_img)))
+                        .w(px(136.0))
+                        .h(px(136.0))
+                        .rounded(px(8.0))
+                        .object_fit(ObjectFit::Cover);
+                    let grid_el = if self.snapshot.animate_gifs {
+                        grid_img
+                            .id(SharedString::from(format!("att-img-{}-{idx}", item.id)))
+                            .into_any_element()
+                    } else {
+                        grid_img.into_any_element()
+                    };
+                    tile = tile.child(grid_el);
+                }
                 if is_spoiler_hidden {
                     let view_for_sp = view_entity.clone();
                     tile = tile
@@ -292,7 +422,7 @@ impl ColaFeedView {
             }
             content = content.child(grid);
         } else {
-            for (idx, att, render_img) in decoded_images_atts {
+            for (idx, att, render_img_opt) in decoded_images_atts {
                 let (box_w, box_h) = match (att.width, att.height) {
                     (Some(w), Some(h)) if w > 0 && h > 0 => {
                         let ratio = (w as f32) / (h as f32);
@@ -319,22 +449,25 @@ impl ColaFeedView {
                     .w(px(box_w))
                     .h(px(box_h))
                     .rounded(px(10.0))
+                    .bg(palette.embed_bg)
                     .overflow_hidden()
                     .border_1()
                     .border_color(palette.embed_border);
-                let single_img = img(ImageSource::Render(Arc::clone(render_img)))
-                    .w(px(box_w))
-                    .h(px(box_h))
-                    .rounded(px(10.0))
-                    .object_fit(ObjectFit::Cover);
-                let single_el = if self.snapshot.animate_gifs {
-                    single_img
-                        .id(SharedString::from(format!("att-img-{}-{idx}", item.id)))
-                        .into_any_element()
-                } else {
-                    single_img.into_any_element()
-                };
-                img_wrap = img_wrap.child(single_el);
+                if let Some(render_img) = render_img_opt {
+                    let single_img = img(ImageSource::Render(Arc::clone(render_img)))
+                        .w(px(box_w))
+                        .h(px(box_h))
+                        .rounded(px(10.0))
+                        .object_fit(ObjectFit::Cover);
+                    let single_el = if self.snapshot.animate_gifs {
+                        single_img
+                            .id(SharedString::from(format!("att-img-{}-{idx}", item.id)))
+                            .into_any_element()
+                    } else {
+                        single_img.into_any_element()
+                    };
+                    img_wrap = img_wrap.child(single_el);
+                }
 
                 if is_spoiler_hidden {
                     let view_for_sp = view_entity.clone();
@@ -663,12 +796,16 @@ impl ColaFeedView {
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
+                    let avatar_pending = att
+                        .author_avatar_url
+                        .as_deref()
+                        .is_some_and(|u| !self.failed_images.contains(u));
                     let avatar_img = att
                         .author_avatar_url
                         .as_deref()
                         .and_then(|u| self.decoded_images.get(u));
 
-                    if author_name.is_some() || site_name.is_some() || avatar_img.is_some() {
+                    if author_name.is_some() || site_name.is_some() || avatar_pending {
                         let mut meta_row =
                             div().flex().flex_row().items_center().gap(px(6.0)).w_full();
                         if let Some(render_img) = avatar_img {
@@ -679,6 +816,15 @@ impl ColaFeedView {
                                     .rounded(px(9.0))
                                     .flex_shrink_0()
                                     .object_fit(ObjectFit::Cover),
+                            );
+                        } else if avatar_pending {
+                            meta_row = meta_row.child(
+                                div()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(9.0))
+                                    .bg(palette.embed_border)
+                                    .flex_shrink_0(),
                             );
                         }
                         if let Some(an) = author_name {
@@ -748,10 +894,10 @@ impl ColaFeedView {
                         );
                     }
 
-                    if let Some(render_img) = att
+                    if let Some(preview_url) = att
                         .preview_url
                         .as_deref()
-                        .and_then(|u| self.decoded_images.get(u))
+                        .filter(|u| !self.failed_images.contains(*u))
                     {
                         let max_w = 312.0_f32;
                         let height = match (att.width, att.height) {
@@ -760,14 +906,25 @@ impl ColaFeedView {
                             }
                             _ => 156.0,
                         };
-                        inner = inner.child(
-                            img(ImageSource::Render(Arc::clone(render_img)))
-                                .mt(px(4.0))
-                                .w_full()
-                                .h(px(height))
-                                .rounded(px(6.0))
-                                .object_fit(ObjectFit::Cover),
-                        );
+                        if let Some(render_img) = self.decoded_images.get(preview_url) {
+                            inner = inner.child(
+                                img(ImageSource::Render(Arc::clone(render_img)))
+                                    .mt(px(4.0))
+                                    .w_full()
+                                    .h(px(height))
+                                    .rounded(px(6.0))
+                                    .object_fit(ObjectFit::Cover),
+                            );
+                        } else {
+                            inner = inner.child(
+                                div()
+                                    .mt(px(4.0))
+                                    .w_full()
+                                    .h(px(height))
+                                    .rounded(px(6.0))
+                                    .bg(palette.embed_border),
+                            );
+                        }
                     }
                 } else {
                     inner = inner
@@ -835,7 +992,7 @@ impl ColaFeedView {
             content = content.child(link_card);
         }
 
-        if !item.reactions.is_empty() || item.thread_id.is_some() || item.thread_reply_count > 0 {
+        if !item.reactions.is_empty() {
             let mut footer = div()
                 .mt(px(4.0))
                 .flex()
@@ -982,6 +1139,24 @@ impl ColaFeedView {
                                 .child(rx_el),
                         )
                         .child(SharedString::from(reaction.count.to_string()));
+                } else if self.is_custom_emoji_pending(
+                    reaction.custom_emoji_url.as_deref(),
+                    reaction.custom_emoji_uri.as_deref(),
+                ) {
+                    chip = chip
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .rounded(px(4.0))
+                                .bg(palette.embed_bg)
+                                .flex_shrink_0(),
+                        )
+                        .child(SharedString::from(reaction.count.to_string()));
                 } else if let Some(noto_img) =
                     crate::emoji::rasterize_unicode_emoji(&reaction.emoji)
                 {
@@ -1005,47 +1180,11 @@ impl ColaFeedView {
                 footer = footer.child(chip);
             }
 
-            if item.thread_id.is_some() || item.thread_reply_count > 0 {
-                let count_label = match item.thread_reply_count {
-                    0 => None,
-                    1 => Some("1 reply".to_string()),
-                    n => Some(format!("{n} replies")),
-                };
-                let thread_label = match (
-                    item.thread_name.as_deref().filter(|s| !s.is_empty()),
-                    count_label,
-                ) {
-                    (Some(name), Some(cnt)) => format!("{name} · {cnt}"),
-                    (Some(name), None) => name.to_string(),
-                    (None, Some(cnt)) => cnt,
-                    (None, None) => "Thread".to_string(),
-                };
-                let mut pill = div()
-                    .id(SharedString::from(format!("thread-{}", item.id)))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(8.0))
-                    .bg(palette.accent_soft)
-                    .text_size(px(11.5))
-                    .text_color(palette.accent)
-                    .child(SharedString::from(thread_label));
-                if let Some(thread_id) = item.thread_id.clone() {
-                    let store_for_thread = Arc::clone(&self.store);
-                    let view_for_thread = view_entity.clone();
-                    pill = pill.on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
-                        cx.stop_propagation();
-                        view_for_thread.update(cx, |view, cx| {
-                            view.clear_pressed_message(cx);
-                        });
-                        store_for_thread.dispatch_canvas_intent(CanvasIntent::OpenThread {
-                            thread_id: thread_id.clone(),
-                        });
-                    });
-                }
-                footer = footer.child(pill);
-            }
-
             content = content.child(footer);
+        }
+
+        if item.thread_id.is_some() || item.thread_reply_count > 0 {
+            content = content.child(self.render_thread_card(item, palette, view_entity));
         }
 
         match item.delivery_state {
@@ -1219,8 +1358,8 @@ impl ColaFeedView {
             .relative()
             .w_full()
             .px(px(16.0))
-            .pt(px(if grouped { 2.0 } else { 11.0 }))
-            .pb(px(3.0))
+            .pt(px(if grouped { 1.0 } else { 11.0 }))
+            .pb(px(if grouped { 1.0 } else { 2.0 }))
             .flex()
             .flex_col()
             .gap(px(if item.reply_to.is_some() { 2.0 } else { 4.0 }))
