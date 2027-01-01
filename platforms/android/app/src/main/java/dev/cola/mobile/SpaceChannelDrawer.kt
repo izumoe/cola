@@ -417,6 +417,7 @@ fun SpaceChannelDrawer(
                 val bannerBitmap = rememberColaBitmap(
                     remoteUrl = activeSpace?.bannerUrl,
                     localPath = activeSpace?.bannerLocalPath,
+                    maxDimPx = 1024,
                 )
                 val descriptionText = activeSpace?.description?.trim().orEmpty()
                 val memberCount = activeSpace?.memberCount ?: 0

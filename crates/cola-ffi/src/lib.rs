@@ -59,7 +59,7 @@ fn empty_update_json() -> String {
     .unwrap_or_else(|_| "{\"snapshot\":null,\"actions\":[]}".to_string())
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn snapshot_for_json(
     snapshot: &cola_ui_models::ViewSnapshot,
 ) -> std::borrow::Cow<'_, cola_ui_models::ViewSnapshot> {
@@ -68,14 +68,14 @@ fn snapshot_for_json(
     std::borrow::Cow::Owned(stripped)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn snapshot_for_json(
     snapshot: &cola_ui_models::ViewSnapshot,
 ) -> std::borrow::Cow<'_, cola_ui_models::ViewSnapshot> {
     std::borrow::Cow::Borrowed(snapshot)
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn update_for_json(update: BridgeUpdate) -> BridgeUpdate {
     BridgeUpdate {
         snapshot: update.snapshot.map(|mut s| {
@@ -86,7 +86,7 @@ fn update_for_json(update: BridgeUpdate) -> BridgeUpdate {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn update_for_json(update: BridgeUpdate) -> BridgeUpdate {
     update
 }

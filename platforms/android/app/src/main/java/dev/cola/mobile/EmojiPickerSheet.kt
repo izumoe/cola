@@ -16,11 +16,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -509,7 +510,7 @@ fun EmojiPickerSheetContent(
         } else {
             modifier
                 .fillMaxWidth()
-                .heightIn(max = 590.dp)
+                .heightIn(min = 260.dp, max = 560.dp)
         },
         verticalArrangement = Arrangement.spacedBy(if (isDocked) 8.dp else 10.dp),
     ) {
@@ -542,30 +543,37 @@ fun EmojiPickerSheetContent(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         }
 
-        // Scrollable collapsible pack & Unicode category accordions
-        Column(
+        // Lazily composed collapsible pack & Unicode category accordions
+        val packChunks = remember(filteredPacks) {
+            filteredPacks.map { it to it.emojis.chunked(6) }
+        }
+        val unicodeChunks = remember(filteredUnicode) {
+            filteredUnicode.map { it to it.emojis.chunked(7) }
+        }
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = isDocked)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f, fill = isDocked),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (filteredPacks.isEmpty() && filteredUnicode.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "No emojis matched \"$query\"",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                item(key = "empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "No emojis matched \"$query\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
-            filteredPacks.forEach { pack ->
+            packChunks.forEach { (pack, packRows) ->
                 val isCollapsed = collapsedIds.contains(pack.id) && normalizedQuery.isEmpty()
                 val cover = pack.emojis.firstOrNull()
                 val canInspect = pack.ownerDid.isNotBlank() && !pack.packRkey.isNullOrBlank()
@@ -576,7 +584,7 @@ fun EmojiPickerSheetContent(
                     else -> null
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item(key = "pack_hdr:${pack.id}") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -588,7 +596,7 @@ fun EmojiPickerSheetContent(
                                     collapsedIds + pack.id
                                 }
                             }
-                            .padding(vertical = 3.dp),
+                            .padding(top = 6.dp, bottom = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -646,43 +654,43 @@ fun EmojiPickerSheetContent(
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                }
 
-                    if (!isCollapsed) {
-                        pack.emojis.chunked(6).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                rowItems.forEach { em ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(46.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                                            .clickable { onPickCustomEmoji(em) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        ColaEmojiImage(
-                                            shortcode = em.shortcode,
-                                            imageUrl = em.imageUrl,
-                                            localPath = em.imageLocalPath,
-                                            size = 36.dp,
-                                        )
-                                    }
+                if (!isCollapsed) {
+                    itemsIndexed(packRows, key = { idx, _ -> "pack_row:${pack.id}:$idx" }) { _, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            rowItems.forEach { em ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                        .clickable { onPickCustomEmoji(em) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ColaEmojiImage(
+                                        shortcode = em.shortcode,
+                                        imageUrl = em.imageUrl,
+                                        localPath = em.imageLocalPath,
+                                        size = 36.dp,
+                                    )
                                 }
-                                repeat(6 - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                            }
+                            repeat(6 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
             }
 
-            filteredUnicode.forEach { category ->
+            unicodeChunks.forEach { (category, uniRows) ->
                 val isCollapsed = collapsedIds.contains(category.id) && normalizedQuery.isEmpty()
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                item(key = "uni_hdr:${category.id}") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -694,7 +702,7 @@ fun EmojiPickerSheetContent(
                                     collapsedIds + category.id
                                 }
                             }
-                            .padding(vertical = 3.dp),
+                            .padding(top = 6.dp, bottom = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -714,37 +722,39 @@ fun EmojiPickerSheetContent(
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                }
 
-                    if (!isCollapsed) {
-                        category.emojis.chunked(7).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                rowItems.forEach { entry ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(44.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onPickUnicode(entry.glyph) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = entry.glyph,
-                                            fontSize = 26.sp,
-                                        )
-                                    }
+                if (!isCollapsed) {
+                    itemsIndexed(uniRows, key = { idx, _ -> "uni_row:${category.id}:$idx" }) { _, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            rowItems.forEach { entry ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onPickUnicode(entry.glyph) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = entry.glyph,
+                                        fontSize = 26.sp,
+                                    )
                                 }
-                                repeat(7 - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                            }
+                            repeat(7 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
         }
 
         if (isDocked) {

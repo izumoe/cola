@@ -55,30 +55,69 @@ private object AvatarBitmapCache {
     }
 }
 
+private fun computeInSampleSize(width: Int, height: Int, maxDimPx: Int): Int {
+    var sample = 1
+    var w = width
+    var h = height
+    while (w / 2 >= maxDimPx || h / 2 >= maxDimPx) {
+        w /= 2
+        h /= 2
+        sample *= 2
+    }
+    return sample
+}
+
+private fun decodeSampledBitmapFile(path: String, maxDimPx: Int): ImageBitmap? {
+    val file = File(path)
+    if (!file.isFile) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDimPx)
+    }
+    return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+}
+
+private fun decodeSampledBitmapBytes(bytes: ByteArray, maxDimPx: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDimPx)
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}
+
 @Composable
-fun rememberColaBitmap(remoteUrl: String?, localPath: String?): ImageBitmap? {
+fun rememberColaBitmap(
+    remoteUrl: String?,
+    localPath: String?,
+    maxDimPx: Int = 512,
+): ImageBitmap? {
     val cachedBitmap = remember(localPath, remoteUrl) {
-        val fromFile = localPath
-            ?.takeIf { it.isNotBlank() }
-            ?.let { path ->
-                AvatarBitmapCache.get(path) ?: run {
-                    val file = File(path)
-                    if (file.isFile) {
-                        BitmapFactory.decodeFile(path)?.asImageBitmap()?.also {
-                            AvatarBitmapCache.put(path, it)
-                        }
-                    } else {
-                        null
-                    }
-                }
-            }
-        fromFile ?: remoteUrl?.let { AvatarBitmapCache.get(it) }
+        localPath?.takeIf { it.isNotBlank() }?.let { AvatarBitmapCache.get(it) }
+            ?: remoteUrl?.let { AvatarBitmapCache.get(it) }
     }
 
-    var remoteBitmap by remember(localPath, remoteUrl) { mutableStateOf<ImageBitmap?>(null) }
+    var loadedBitmap by remember(localPath, remoteUrl) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(localPath, remoteUrl) {
+    LaunchedEffect(localPath, remoteUrl, maxDimPx) {
         if (cachedBitmap != null) return@LaunchedEffect
+
+        val local = localPath?.takeIf { it.isNotBlank() }
+        if (local != null) {
+            val decoded = withContext(Dispatchers.IO) {
+                AvatarBitmapCache.get(local) ?: decodeSampledBitmapFile(local, maxDimPx)?.also {
+                    AvatarBitmapCache.put(local, it)
+                }
+            }
+            if (decoded != null) {
+                loadedBitmap = decoded
+                return@LaunchedEffect
+            }
+        }
+
         val targetUrl = remoteUrl?.takeIf {
             it.startsWith("https://") || it.startsWith("http://")
         } ?: return@LaunchedEffect
@@ -95,7 +134,7 @@ fun rememberColaBitmap(remoteUrl: String?, localPath: String?): ImageBitmap? {
                         conn.inputStream.use { stream ->
                             val bytes = stream.readBytes()
                             if (bytes.isNotEmpty() && bytes.size <= 8 * 1024 * 1024) {
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                decodeSampledBitmapBytes(bytes, maxDimPx)
                                     ?.also { AvatarBitmapCache.put(targetUrl, it) }
                             } else {
                                 null
@@ -110,11 +149,11 @@ fun rememberColaBitmap(remoteUrl: String?, localPath: String?): ImageBitmap? {
             }.getOrNull()
         }
         if (decoded != null) {
-            remoteBitmap = decoded
+            loadedBitmap = decoded
         }
     }
 
-    return cachedBitmap ?: remoteBitmap
+    return cachedBitmap ?: loadedBitmap
 }
 
 /**
@@ -132,7 +171,7 @@ fun ColaAvatar(
     fontSize: TextUnit = 13.sp,
     modifier: Modifier = Modifier,
 ) {
-    val activeBitmap = rememberColaBitmap(remoteUrl = avatarUrl, localPath = localPath)
+    val activeBitmap = rememberColaBitmap(remoteUrl = avatarUrl, localPath = localPath, maxDimPx = 256)
     val lum = 0.299f * backgroundColor.red + 0.587f * backgroundColor.green + 0.114f * backgroundColor.blue
     val initialsColor = if (lum > 0.68f) Color(0xFF1E1F22) else Color.White
 
@@ -182,33 +221,22 @@ fun ColaEmojiImage(
     size: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
 ) {
+    val animateGifs = LocalAnimateGifs.current
     val cachedBitmap = remember(localPath, imageUrl) {
-        val fromFile = localPath
-            ?.takeIf { it.isNotBlank() }
-            ?.let { path ->
-                AvatarBitmapCache.get(path) ?: run {
-                    val file = File(path)
-                    if (file.isFile) {
-                        BitmapFactory.decodeFile(path)?.asImageBitmap()?.also {
-                            AvatarBitmapCache.put(path, it)
-                        }
-                    } else {
-                        null
-                    }
-                }
-            }
-        fromFile ?: imageUrl?.let { AvatarBitmapCache.get(it) }
+        localPath?.takeIf { it.isNotBlank() }?.let { AvatarBitmapCache.get(it) }
+            ?: imageUrl?.let { AvatarBitmapCache.get(it) }
     }
 
-    var animatedDrawable by remember(localPath, imageUrl) { mutableStateOf<Drawable?>(null) }
+    var animatedDrawable by remember(localPath, imageUrl, animateGifs) { mutableStateOf<Drawable?>(null) }
     var remoteBitmap by remember(localPath, imageUrl) { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(localPath, imageUrl) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val fromFile = localPath?.takeIf { it.isNotBlank() }?.let { path ->
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val file = File(path)
+    LaunchedEffect(localPath, imageUrl, animateGifs) {
+        val local = localPath?.takeIf { it.isNotBlank() }
+        if (local != null) {
+            val fromFile = withContext(Dispatchers.IO) {
+                if (animateGifs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val anim = runCatching {
+                        val file = File(local)
                         if (file.isFile) {
                             val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file))
                             if (d is AnimatedImageDrawable) d else null
@@ -216,10 +244,19 @@ fun ColaEmojiImage(
                             null
                         }
                     }.getOrNull()
+                    if (anim != null) return@withContext anim to null
                 }
+                val bmp = AvatarBitmapCache.get(local) ?: decodeSampledBitmapFile(local, 128)?.also {
+                    AvatarBitmapCache.put(local, it)
+                }
+                null to bmp
             }
-            if (fromFile != null) {
-                animatedDrawable = fromFile
+            if (fromFile.first != null) {
+                animatedDrawable = fromFile.first
+                return@LaunchedEffect
+            }
+            if (fromFile.second != null) {
+                remoteBitmap = fromFile.second
                 return@LaunchedEffect
             }
         }
@@ -241,7 +278,7 @@ fun ColaEmojiImage(
                         conn.inputStream.use { stream ->
                             val bytes = stream.readBytes()
                             if (bytes.isNotEmpty() && bytes.size <= 4 * 1024 * 1024) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                if (animateGifs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                                     val d = runCatching {
                                         ImageDecoder.decodeDrawable(
                                             ImageDecoder.createSource(ByteBuffer.wrap(bytes)),
@@ -251,8 +288,7 @@ fun ColaEmojiImage(
                                         return@use d to null
                                     }
                                 }
-                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                    ?.asImageBitmap()
+                                val bmp = decodeSampledBitmapBytes(bytes, 128)
                                     ?.also { AvatarBitmapCache.put(targetUrl, it) }
                                 null to bmp
                             } else {
@@ -276,7 +312,6 @@ fun ColaEmojiImage(
         }
     }
 
-    val animateGifs = LocalAnimateGifs.current
     val activeAnimated = animatedDrawable
     val activeBitmap = cachedBitmap ?: remoteBitmap
     Box(
@@ -297,6 +332,12 @@ fun ColaEmojiImage(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activeAnimated is AnimatedImageDrawable) {
                         activeAnimated.start()
                     }
+                },
+                onRelease = { iv ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        (iv.drawable as? AnimatedImageDrawable)?.stop()
+                    }
+                    iv.setImageDrawable(null)
                 },
                 modifier = Modifier.fillMaxSize(),
             )

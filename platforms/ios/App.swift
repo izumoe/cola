@@ -27,9 +27,11 @@ struct ColaApp: App {
             switch phase {
             case .active:
                 gpui_ios_did_become_active(nil)
+                cola_ios_on_resume()
             case .inactive:
                 gpui_ios_will_resign_active(nil)
             case .background:
+                cola_ios_on_pause()
                 gpui_ios_did_enter_background(nil)
             @unknown default:
                 break

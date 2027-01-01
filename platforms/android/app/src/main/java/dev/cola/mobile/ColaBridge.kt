@@ -70,6 +70,10 @@ object SheetReconciler {
 object ColaBridge {
     private const val TAG = "ColaBridge"
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val drainPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val drainExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "cola-bridge-drain").apply { isDaemon = true }
+    }
     private val _snapshot = MutableStateFlow(ViewSnapshot())
     val snapshot: StateFlow<ViewSnapshot> = _snapshot.asStateFlow()
 
@@ -223,10 +227,16 @@ object ColaBridge {
     /** Called by Rust from any thread whenever GPUI or streaming emits host updates. */
     @Suppress("unused")
     fun onNativeStateChanged() {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            drainUpdates()
-        } else {
-            mainHandler.post { drainUpdates() }
+        if (!drainPending.compareAndSet(false, true)) return
+        drainExecutor.execute {
+            drainPending.set(false)
+            val raw = nativeDrainBridgeUpdate(_snapshot.value.version)
+            val update = runCatching {
+                ColaCodec.decodeUpdate(raw)
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to decode drained update", err)
+            }.getOrNull() ?: return@execute
+            mainHandler.post { applyUpdateOnMain(update) }
         }
     }
 }

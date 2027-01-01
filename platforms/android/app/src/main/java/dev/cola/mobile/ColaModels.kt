@@ -250,6 +250,14 @@ sealed class HostEvent {
     ) : HostEvent()
 
     @Serializable
+    @SerialName("apply_channel_layout")
+    data class ApplyChannelLayout(
+        @SerialName("space_id") val spaceId: String,
+        @SerialName("category_order") val categoryOrder: List<String>,
+        val groups: List<ChannelLayoutGroupModel>,
+    ) : HostEvent()
+
+    @Serializable
     @SerialName("delete_category")
     data class DeleteCategory(
         @SerialName("space_id") val spaceId: String,
@@ -785,6 +793,12 @@ sealed class SheetPayload {
 }
 
 @Serializable
+data class ChannelLayoutGroupModel(
+    @SerialName("category_rkey") val categoryRkey: String? = null,
+    @SerialName("channel_ids") val channelIds: List<String> = emptyList(),
+)
+
+@Serializable
 data class SpaceCategoryModel(
     val rkey: String,
     val name: String = "",
@@ -794,6 +808,7 @@ data class SpaceCategoryModel(
 @Serializable
 data class SpaceInvitationModel(
     val code: String,
+    val url: String = "",
     @SerialName("created_by") val createdBy: String = "",
     val active: Boolean = true,
     @SerialName("created_at") val createdAt: String = "",

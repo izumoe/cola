@@ -219,6 +219,11 @@ pub enum HostEvent {
         category_rkey: String,
         name: String,
     },
+    ApplyChannelLayout {
+        space_id: String,
+        category_order: Vec<String>,
+        groups: Vec<ChannelLayoutGroupModel>,
+    },
     DeleteCategory {
         space_id: String,
         category_rkey: String,
@@ -603,6 +608,13 @@ pub enum SheetPayload {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelLayoutGroupModel {
+    #[serde(default)]
+    pub category_rkey: Option<String>,
+    pub channel_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceCategoryModel {
     pub rkey: String,
     pub name: String,
@@ -613,6 +625,8 @@ pub struct SpaceCategoryModel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceInvitationModel {
     pub code: String,
+    #[serde(default)]
+    pub url: String,
     #[serde(default)]
     pub created_by: String,
     #[serde(default = "default_true")]
@@ -1517,6 +1531,20 @@ mod tests {
                 url: "social.colibri:/oauth/callback?code=abc&state=xyz".into(),
             },
             HostEvent::AuthCancelled,
+            HostEvent::ApplyChannelLayout {
+                space_id: "space-1".into(),
+                category_order: vec!["cat-b".into(), "cat-a".into()],
+                groups: vec![
+                    ChannelLayoutGroupModel {
+                        category_rkey: None,
+                        channel_ids: vec!["ch-1".into()],
+                    },
+                    ChannelLayoutGroupModel {
+                        category_rkey: Some("cat-b".into()),
+                        channel_ids: vec![],
+                    },
+                ],
+            },
             HostEvent::LoginWithAppPassword {
                 identifier: "alice.bsky.social".into(),
                 app_password: "xxxx-xxxx-xxxx-xxxx".into(),

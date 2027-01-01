@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1004,7 +1005,7 @@ private fun NativeImageLightboxDialog(
     target: UiAction.OpenImage,
     onDismiss: () -> Unit,
 ) {
-    val bitmap = rememberColaBitmap(remoteUrl = target.url, localPath = null)
+    val bitmap = rememberColaBitmap(remoteUrl = target.url, localPath = null, maxDimPx = 2048)
     var scale by remember(target.url) { mutableFloatStateOf(1f) }
     var offsetX by remember(target.url) { mutableFloatStateOf(0f) }
     var offsetY by remember(target.url) { mutableFloatStateOf(0f) }
@@ -1184,10 +1185,16 @@ private fun SheetContent(
     onAction: (SheetAction) -> Unit,
     onCancelEdit: () -> Unit,
 ) {
+    val isEdgeToEdge = sheet.payload is SheetPayload.SpaceInfo || sheet.payload is SheetPayload.SpaceAdmin
+    val fillHeight = sheet.payload is SheetPayload.SpaceAdmin
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
+            .padding(
+                horizontal = if (isEdgeToEdge) 0.dp else 20.dp,
+                vertical = if (isEdgeToEdge) 0.dp else 8.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         when (val payload = sheet.payload) {
@@ -1277,7 +1284,9 @@ private fun SheetContent(
                     payload = payload,
                     onAction = onAction,
                     onEvent = onEvent,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                 )
             }
         }

@@ -613,18 +613,24 @@ struct AccountProfileSheetView: View {
     let onAction: (SheetAction) -> Void
     let onEvent: (HostEvent) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var statusEmojiDraft: String = ""
     @State private var statusTextDraft: String = ""
+    @State private var showConnectionDetails: Bool = false
+    @State private var confirmSignOut: Bool = false
 
     var body: some View {
+        let surface = ColaTheme.surface(isDark: colorScheme == .dark)
         let accent = colaColor(fromHex: accentColor) ?? ColaTheme.accent
         let banner = colaColor(fromHex: bannerColor) ?? accent.opacity(0.85)
         let statusLine = [statusEmoji.trimmingCharacters(in: .whitespaces), statusText.trimmingCharacters(in: .whitespaces)]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+        let statusDirty = statusTextDraft.trimmingCharacters(in: .whitespacesAndNewlines) != statusText.trimmingCharacters(in: .whitespacesAndNewlines)
+            || statusEmojiDraft.trimmingCharacters(in: .whitespacesAndNewlines) != statusEmoji.trimmingCharacters(in: .whitespacesAndNewlines)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 0) {
                 if let onOpenSettings {
                     HStack {
                         Text("Profile")
@@ -634,11 +640,12 @@ struct AccountProfileSheetView: View {
                             PhosphorIcon(name: "ic_phosphor_gear_six", size: 20)
                                 .foregroundStyle(.primary)
                                 .frame(width: 38, height: 38)
-                                .background(Circle().fill(Color.secondary.opacity(0.14)))
+                                .background(Circle().fill(Color.primary.opacity(0.06)))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Settings")
                     }
+                    .padding(.bottom, 12)
                 }
 
                 ZStack(alignment: .bottomLeading) {
@@ -657,13 +664,13 @@ struct AccountProfileSheetView: View {
                             background: accent
                         )
                         .padding(3)
-                        .background(Circle().fill(Color(uiColor: .systemBackground)))
+                        .background(Circle().fill(surface))
 
                         Circle()
                             .fill(colaPresenceColor(for: onlineState))
                             .frame(width: 14, height: 14)
                             .padding(2.5)
-                            .background(Circle().fill(Color(uiColor: .systemBackground)))
+                            .background(Circle().fill(surface))
                     }
                     .padding(.leading, 14)
                 }
@@ -677,7 +684,7 @@ struct AccountProfileSheetView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
+                                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
                         }
                     }
                     Text("@\(handle)").font(.cola(.body, weight: .medium)).foregroundStyle(accent)
@@ -686,7 +693,7 @@ struct AccountProfileSheetView: View {
                             .font(.cola(.caption))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                             .padding(.top, 2)
                     }
                     if !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -695,6 +702,7 @@ struct AccountProfileSheetView: View {
                             .padding(.top, 4)
                     }
                 }
+                .padding(.top, 6)
 
                 HStack(spacing: 6) {
                     ForEach(presenceChoices, id: \.0) { stateKey, label in
@@ -708,51 +716,63 @@ struct AccountProfileSheetView: View {
                                 Text(label).font(.cola(.caption2, weight: selected ? .bold : .medium))
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(selected ? color.opacity(0.2) : Color.secondary.opacity(0.12)))
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(selected ? color.opacity(0.18) : Color.primary.opacity(0.06)))
                             .overlay(Capsule().strokeBorder(selected ? color : Color.clear, lineWidth: 1.25))
                         }
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.top, 14)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Custom Status")
-                        .font(.cola(.caption, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                SheetSectionHeader(title: "Custom status")
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         TextField("😊", text: $statusEmojiDraft)
                             .frame(width: 48)
                             .multilineTextAlignment(.center)
-                            .padding(.vertical, 8)
-                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.vertical, 9)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         TextField("What's your status?", text: $statusTextDraft)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    HStack(spacing: 8) {
-                        Button("Save Status") {
-                            onEvent(.setOnlineStatus(
-                                onlineState: onlineState,
-                                statusText: statusTextDraft.trimmingCharacters(in: .whitespacesAndNewlines),
-                                statusEmoji: statusEmojiDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            ))
-                        }
-                        .buttonStyle(.bordered)
-                        if !statusLine.isEmpty || !statusTextDraft.isEmpty || !statusEmojiDraft.isEmpty {
-                            Button("Clear", role: .destructive) {
-                                statusEmojiDraft = ""
-                                statusTextDraft = ""
-                                onEvent(.setOnlineStatus(onlineState: onlineState, statusText: "", statusEmoji: ""))
+                    if statusDirty || !statusLine.isEmpty || !statusTextDraft.isEmpty || !statusEmojiDraft.isEmpty {
+                        HStack(spacing: 10) {
+                            if statusDirty {
+                                Button {
+                                    onEvent(.setOnlineStatus(
+                                        onlineState: onlineState,
+                                        statusText: statusTextDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        statusEmoji: statusEmojiDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    ))
+                                } label: {
+                                    Text("Save status")
+                                        .font(.cola(.caption, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(Capsule().fill(ColaTheme.accent))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.bordered)
+                            if !statusLine.isEmpty || !statusTextDraft.isEmpty || !statusEmojiDraft.isEmpty {
+                                Button("Clear") {
+                                    statusEmojiDraft = ""
+                                    statusTextDraft = ""
+                                    onEvent(.setOnlineStatus(onlineState: onlineState, statusText: "", statusEmoji: ""))
+                                }
+                                .buttonStyle(.plain)
+                                .font(.cola(.caption, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            }
+                            Spacer()
                         }
-                        Spacer()
                     }
                 }
                 .padding(12)
-                .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.primary.opacity(0.06)))
                 .onAppear {
                     statusEmojiDraft = statusEmoji
                     statusTextDraft = statusText
@@ -760,40 +780,79 @@ struct AccountProfileSheetView: View {
                 .onChange(of: statusText) { _, next in statusTextDraft = next }
                 .onChange(of: statusEmoji) { _, next in statusEmojiDraft = next }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Auth: \(authMethodLabel)")
-                    Text("DID: \(did)")
-                    Text("PDS: \(pdsUrl)")
-                    Text("AppView: \(appviewUrl)")
-                }
-                .font(.cola(.caption))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-
-                if canEdit {
-                    Button {
-                        onAction(.openEditProfile)
-                    } label: {
-                        HStack(spacing: 8) {
-                            PhosphorIcon(name: "ic_phosphor_pencil_simple", size: 15)
-                            Text("Edit Profile")
+                SheetSectionHeader(title: "Account")
+                SheetGroup {
+                    if canEdit {
+                        SheetNavRow(icon: "ic_phosphor_pencil_simple", title: "Edit profile") {
+                            onAction(.openEditProfile)
                         }
-                        .frame(maxWidth: .infinity)
+                        SheetRowDivider()
                     }
-                    .buttonStyle(.borderedProminent)
+                    SheetNavRow(icon: "ic_phosphor_sparkle", title: "Switch to demo space") {
+                        onAction(.switchToDemo)
+                    }
+                    SheetRowDivider()
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            showConnectionDetails.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            PhosphorIcon(name: "ic_phosphor_link", size: 18)
+                                .foregroundStyle(ColaTheme.accent)
+                                .frame(width: 22)
+                            Text("Connection details")
+                                .font(.cola(.subheadline, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            PhosphorIcon(
+                                name: showConnectionDetails ? "ic_phosphor_caret_down" : "ic_phosphor_caret_right",
+                                size: 13
+                            )
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if showConnectionDetails {
+                        SheetRowDivider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Auth: \(authMethodLabel)")
+                            Button {
+                                onAction(.copyText(text: did))
+                            } label: {
+                                Text("DID: \(did)")
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .buttonStyle(.plain)
+                            Text("PDS: \(pdsUrl)")
+                            Text("AppView: \(appviewUrl)")
+                        }
+                        .font(.cola(.caption))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                    }
                 }
 
-                HStack(spacing: 10) {
-                    Button("Demo Space") { onAction(.switchToDemo) }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
-                    Button("Sign Out", role: .destructive) { onAction(.signOut) }
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
+                SheetDestructiveRow(title: "Sign out") {
+                    confirmSignOut = true
                 }
+                .padding(.top, 20)
             }
+        }
+        .alert("Sign out?", isPresented: $confirmSignOut) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign out", role: .destructive) {
+                onAction(.signOut)
+            }
+        } message: {
+            Text("You'll need to sign in again to access your spaces.")
         }
     }
 }
@@ -1408,6 +1467,56 @@ struct EmojiPackSheetView: View {
     .preferredColorScheme(.dark)
 }
 
+#Preview("Space Info") {
+    SpaceInfoSheetView(
+        spaceId: "space-1",
+        name: "Cola Social",
+        handle: "cola.social",
+        descriptionText: "A place to hang out and talk about Cola.",
+        memberCount: 248,
+        iconUrl: nil,
+        iconLocalPath: nil,
+        bannerUrl: nil,
+        bannerLocalPath: nil,
+        inviteUrl: nil,
+        isCreatingInvite: false,
+        isLeaving: false,
+        error: nil,
+        canLeave: true,
+        isMuted: false,
+        canManageSpace: true,
+        onAction: { _ in },
+        onEvent: { _ in }
+    )
+    .background(ColaTheme.surface(isDark: true))
+    .preferredColorScheme(.dark)
+}
+
+#Preview("Space Info — Invited & Muted") {
+    SpaceInfoSheetView(
+        spaceId: "space-1",
+        name: "Cola Social",
+        handle: "cola.social",
+        descriptionText: "A place to hang out and talk about Cola.",
+        memberCount: 248,
+        iconUrl: nil,
+        iconLocalPath: nil,
+        bannerUrl: nil,
+        bannerLocalPath: nil,
+        inviteUrl: "https://colibri.social/invite/k3x9p2",
+        isCreatingInvite: false,
+        isLeaving: false,
+        error: nil,
+        canLeave: true,
+        isMuted: true,
+        canManageSpace: true,
+        onAction: { _ in },
+        onEvent: { _ in }
+    )
+    .background(ColaTheme.surface(isDark: true))
+    .preferredColorScheme(.dark)
+}
+
 #Preview("Account Profile") {
     let auth = ColaPreviewData.authSignedIn
     AccountProfileSheetView(
@@ -1675,6 +1784,7 @@ struct ChannelInfoSheetView: View {
     @State private var memberQuery = ""
     @State private var showNewThreadAlert = false
     @State private var newThreadName = ""
+    @State private var confirmDeleteThread = false
 
     private var channelThreads: [ThreadSummaryModel] {
         threads
@@ -1739,46 +1849,50 @@ struct ChannelInfoSheetView: View {
             }
 
             if let thread {
-                Button {
-                    onAction(.toggleFollowThread(threadId: thread.id))
-                } label: {
-                    Text(thread.following ? "Following" : "Follow thread")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(thread.following ? .secondary : ColaTheme.accent)
-
-                if thread.canClose || thread.canLock {
-                    HStack(spacing: 10) {
-                        if thread.canClose {
-                            Button(thread.isClosed ? "Reopen" : "Close") {
-                                onAction(.setThreadClosed(threadId: thread.id, closed: !thread.isClosed))
-                            }
-                            .buttonStyle(.bordered)
-                            .frame(maxWidth: .infinity)
-                        }
-                        if thread.canLock {
-                            Button(thread.isLocked ? "Unlock" : "Lock") {
-                                onAction(.setThreadLocked(threadId: thread.id, locked: !thread.isLocked))
-                            }
-                            .buttonStyle(.bordered)
-                            .frame(maxWidth: .infinity)
+                HStack(spacing: 8) {
+                    SheetActionTile(
+                        icon: "ic_phosphor_bell",
+                        title: thread.following ? "Following" : "Follow",
+                        isActive: thread.following
+                    ) {
+                        onAction(.toggleFollowThread(threadId: thread.id))
+                    }
+                    if thread.canClose {
+                        SheetActionTile(
+                            icon: thread.isClosed ? "ic_phosphor_arrows_clockwise" : "ic_phosphor_check",
+                            title: thread.isClosed ? "Reopen" : "Close",
+                            isActive: thread.isClosed
+                        ) {
+                            onAction(.setThreadClosed(threadId: thread.id, closed: !thread.isClosed))
                         }
                     }
-                }
-                if thread.canDelete {
-                    Button("Delete thread", role: .destructive) {
-                        onAction(.deleteThread(threadId: thread.id))
+                    if thread.canLock {
+                        SheetActionTile(
+                            icon: thread.isLocked ? "ic_phosphor_lock_simple_open" : "ic_phosphor_lock_simple",
+                            title: thread.isLocked ? "Unlock" : "Lock",
+                            isActive: thread.isLocked
+                        ) {
+                            onAction(.setThreadLocked(threadId: thread.id, locked: !thread.isLocked))
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .frame(maxWidth: .infinity)
                 }
             } else {
-                Button(isMuted ? "Unmute channel" : "Mute channel") {
-                    onAction(.toggleMuteChannel(channelId: channelId))
+                HStack(spacing: 8) {
+                    SheetActionTile(
+                        icon: isMuted ? "ic_phosphor_bell_slash" : "ic_phosphor_bell",
+                        title: isMuted ? "Muted" : "Mute",
+                        isActive: isMuted
+                    ) {
+                        onAction(.toggleMuteChannel(channelId: channelId))
+                    }
+                    SheetActionTile(
+                        icon: "ic_phosphor_plus",
+                        title: "New thread"
+                    ) {
+                        newThreadName = ""
+                        showNewThreadAlert = true
+                    }
                 }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity)
             }
 
             Picker("Section", selection: $selectedTab) {
@@ -1789,20 +1903,6 @@ struct ChannelInfoSheetView: View {
 
             switch selectedTab {
             case .threads:
-                if thread == nil {
-                    Button {
-                        newThreadName = ""
-                        showNewThreadAlert = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            PhosphorIcon(name: "ic_phosphor_plus", size: 14)
-                            Text("New thread")
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                }
-
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if channelThreads.isEmpty {
@@ -1986,6 +2086,13 @@ struct ChannelInfoSheetView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            if let thread, thread.canDelete {
+                SheetDestructiveRow(title: "Delete thread") {
+                    confirmDeleteThread = true
+                }
+                .padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .alert("New Thread", isPresented: $showNewThreadAlert) {
@@ -2000,6 +2107,16 @@ struct ChannelInfoSheetView: View {
                     )
                 )
             }
+        }
+        .alert("Delete thread?", isPresented: $confirmDeleteThread) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                if let thread {
+                    onAction(.deleteThread(threadId: thread.id))
+                }
+            }
+        } message: {
+            Text("Messages in this thread will be gone.")
         }
     }
 }
@@ -2028,12 +2145,16 @@ struct UserProfileSheetView: View {
     let onAction: (SheetAction) -> Void
     var onEvent: ((HostEvent) -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedRoles: Set<String> = []
     @State private var showKickAlert = false
     @State private var kickReason = ""
     @State private var showBanSheet = false
     @State private var banReason = ""
     @State private var banHideMessages = ""
+
+    private var surface: Color { ColaTheme.surface(isDark: colorScheme == .dark) }
+    private var rolesDirty: Bool { selectedRoles != Set(memberRoles) }
 
     private var customStatus: String {
         [statusEmoji.trimmingCharacters(in: .whitespaces), statusText.trimmingCharacters(in: .whitespaces)]
@@ -2070,11 +2191,11 @@ struct UserProfileSheetView: View {
                             cornerRadius: 32,
                             background: colorFromHex(accentColor) ?? ColaTheme.accent
                         )
-                        .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 3))
+                        .overlay(Circle().stroke(surface, lineWidth: 3))
                         Circle()
                             .fill(memberPresenceColor(onlineState))
                             .frame(width: 16, height: 16)
-                            .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2.5))
+                            .overlay(Circle().stroke(surface, lineWidth: 2.5))
                     }
                     if isLoading {
                         ProgressView()
@@ -2124,94 +2245,83 @@ struct UserProfileSheetView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Button("Copy handle") {
+                        SheetActionTile(icon: "ic_phosphor_at", title: "Copy handle") {
                             onAction(.copyText(text: "@\(handle)"))
                         }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
-                        Button("Copy DID") {
+                        SheetActionTile(icon: "ic_phosphor_copy", title: "Copy DID") {
                             onAction(.copyText(text: did))
                         }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.top, 8)
+                    .padding(.top, 10)
 
                     if let spaceId, (canManageRoles || canKick || canBan), let onEvent {
-                        Divider().padding(.vertical, 6)
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Moderation")
-                                .font(.cola(.subheadline, weight: .semibold))
-
-                            if canManageRoles && !spaceRoles.isEmpty {
-                                Text("Roles")
-                                    .font(.cola(.caption))
-                                    .foregroundStyle(.secondary)
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
-                                    ForEach(spaceRoles.filter { !$0.protected && !$0.isDefault }) { role in
-                                        let isOn = selectedRoles.contains(role.rkey)
-                                        Button {
+                        let editableRoles = spaceRoles.filter { !$0.protected && !$0.isDefault }
+                        if canManageRoles && !editableRoles.isEmpty {
+                            SheetSectionHeader(title: "Roles")
+                            SheetGroup {
+                                ForEach(Array(editableRoles.enumerated()), id: \.element.id) { idx, role in
+                                    let isOn = selectedRoles.contains(role.rkey)
+                                    SheetItemRow(
+                                        title: role.name,
+                                        action: {
                                             if isOn {
                                                 selectedRoles.remove(role.rkey)
                                             } else {
                                                 selectedRoles.insert(role.rkey)
                                             }
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Circle()
-                                                    .fill(colorFromHex(role.color) ?? ColaTheme.accent)
-                                                    .frame(width: 8, height: 8)
-                                                Text(role.name)
-                                                    .font(.cola(.caption, weight: isOn ? .semibold : .regular))
-                                                    .lineLimit(1)
+                                        },
+                                        leading: {
+                                            Circle()
+                                                .fill(colorFromHex(role.color) ?? ColaTheme.accent)
+                                                .frame(width: 10, height: 10)
+                                        },
+                                        trailing: {
+                                            if isOn {
+                                                PhosphorIcon(name: "ic_phosphor_check", size: 16)
+                                                    .foregroundStyle(ColaTheme.accent)
                                             }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 7)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .fill(isOn ? ColaTheme.accent.opacity(0.20) : Color.primary.opacity(0.06))
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .stroke(isOn ? ColaTheme.accent : Color.clear, lineWidth: 1)
-                                            )
                                         }
-                                        .buttonStyle(.plain)
+                                    )
+                                    if idx < editableRoles.count - 1 {
+                                        SheetRowDivider()
                                     }
                                 }
-                                Button("Save roles") {
+                            }
+                            if rolesDirty {
+                                Button {
                                     let defaultKeys = spaceRoles.filter { $0.isDefault }.map(\.rkey)
                                     let combined = Array(selectedRoles.union(defaultKeys))
                                     onEvent(.setMemberRoles(spaceId: spaceId, did: did, roles: combined))
+                                } label: {
+                                    Text("Save roles")
+                                        .font(.cola(.subheadline, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(Capsule().fill(ColaTheme.accent))
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(ColaTheme.accent)
-                                .controlSize(.small)
+                                .buttonStyle(.plain)
+                                .padding(.top, 4)
                             }
+                        }
 
-                            if canKick || canBan {
-                                HStack(spacing: 8) {
-                                    if canKick {
-                                        Button("Kick", role: .destructive) {
-                                            kickReason = ""
-                                            showKickAlert = true
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .frame(maxWidth: .infinity)
+                        if canKick || canBan {
+                            VStack(spacing: 0) {
+                                if canKick {
+                                    SheetDestructiveRow(title: "Kick member") {
+                                        kickReason = ""
+                                        showKickAlert = true
                                     }
-                                    if canBan {
-                                        Button("Ban", role: .destructive) {
-                                            banReason = ""
-                                            banHideMessages = ""
-                                            showBanSheet = true
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(.red)
-                                        .frame(maxWidth: .infinity)
+                                }
+                                if canBan {
+                                    SheetDestructiveRow(title: "Ban member") {
+                                        banReason = ""
+                                        banHideMessages = ""
+                                        showBanSheet = true
                                     }
                                 }
                             }
+                            .padding(.top, 14)
                         }
                     }
                 }
@@ -2294,6 +2404,7 @@ struct SpaceInfoSheetView: View {
     let onAction: (SheetAction) -> Void
     var onEvent: ((HostEvent) -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var confirmLeave = false
 
     private var initials: String {
@@ -2302,126 +2413,165 @@ struct SpaceInfoSheetView: View {
         return letters.isEmpty ? "S" : letters.uppercased()
     }
 
+    private var bannerFallbackGradient: LinearGradient {
+        LinearGradient(
+            colors: [
+                ColaTheme.accent,
+                Color(red: 0x7A / 255.0, green: 0x3A / 255.0, blue: 0x12 / 255.0),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
     var body: some View {
+        let hasInvite = !(inviteUrl?.isEmpty ?? true)
+        let subtitleParts: [String] = {
+            var list: [String] = []
+            if !handle.isEmpty { list.append("@\(handle)") }
+            if memberCount > 0 { list.append("\(memberCount) members") }
+            return list
+        }()
+
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    if let url = resolveMediaURL(localPath: bannerLocalPath, remoteUrl: bannerUrl) {
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                bannerFallbackGradient
+                            }
+                        }
+                    } else {
+                        bannerFallbackGradient
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 104)
+                .clipped()
+
+                VStack(alignment: .leading, spacing: 0) {
                     ColaAvatarView(
                         initials: initials,
                         remoteUrl: iconUrl,
                         localPath: iconLocalPath,
-                        size: 56,
-                        cornerRadius: 16,
+                        size: 64,
+                        cornerRadius: 18,
                         background: ColaTheme.accent
                     )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name)
-                            .font(.cola(.title2, weight: .bold))
-                            .lineLimit(1)
-                        let parts: [String] = {
-                            var list: [String] = []
-                            if !handle.isEmpty { list.append("@\(handle)") }
-                            if memberCount > 0 { list.append("\(memberCount) members") }
-                            return list
-                        }()
-                        if !parts.isEmpty {
-                            Text(parts.joined(separator: " · "))
-                                .font(.cola(.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                }
-
-                if !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(descriptionText)
-                        .font(.cola(.subheadline))
-                        .foregroundStyle(.secondary)
-                }
-
-                Button {
-                    onAction(.createSpaceInvite(spaceId: spaceId))
-                } label: {
-                    HStack(spacing: 8) {
-                        if isCreatingInvite {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Creating invite...")
-                        } else {
-                            Text("Create & copy invite link")
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(ColaTheme.accent)
-                .disabled(isCreatingInvite || isLeaving)
-
-                if let inviteUrl, !inviteUrl.isEmpty {
-                    HStack(spacing: 8) {
-                        Text(inviteUrl)
-                            .font(.cola(.caption))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        Button("Copy") {
-                            onAction(.copyText(text: inviteUrl))
-                        }
-                        .font(.cola(.caption, weight: .semibold))
-                        .buttonStyle(.bordered)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .padding(4)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.primary.opacity(0.07))
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .fill(ColaTheme.surface(isDark: colorScheme == .dark))
                     )
-                }
+                    .padding(.top, -36)
 
-                if let error, !error.isEmpty {
-                    Text(error)
-                        .font(.cola(.caption))
-                        .foregroundStyle(.red)
-                }
+                    Text(name)
+                        .font(.cola(.title2, weight: .bold))
+                        .lineLimit(1)
+                        .padding(.top, 8)
 
-                if canManageSpace, let onEvent {
-                    Button {
-                        onEvent(.openSpaceAdminSheet(spaceId: spaceId))
-                    } label: {
-                        Label("Manage Space", systemImage: "gearshape")
-                            .frame(maxWidth: .infinity)
+                    if !subtitleParts.isEmpty {
+                        Text(subtitleParts.joined(separator: " · "))
+                            .font(.cola(.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .padding(.top, 2)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isLeaving || isCreatingInvite)
-                }
 
-                Button(isMuted ? "Unmute Space" : "Mute Space") {
-                    onAction(.toggleMuteSpace(spaceId: spaceId))
-                }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity)
-                .disabled(isLeaving || isCreatingInvite)
+                    if !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(descriptionText)
+                            .font(.cola(.subheadline))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 8)
+                    }
 
-                if canLeave {
-                    Button(role: .destructive) {
-                        confirmLeave = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            if isLeaving {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("Leaving...")
+                    HStack(spacing: 8) {
+                        SheetActionTile(
+                            icon: hasInvite ? "ic_phosphor_check" : "ic_phosphor_plus",
+                            title: hasInvite ? "Copied" : "Invite",
+                            isActive: hasInvite,
+                            isLoading: isCreatingInvite,
+                            isEnabled: !isLeaving && !isCreatingInvite
+                        ) {
+                            if let inviteUrl, !inviteUrl.isEmpty {
+                                onAction(.copyText(text: inviteUrl))
                             } else {
-                                Text("Leave Space")
+                                onAction(.createSpaceInvite(spaceId: spaceId))
                             }
                         }
-                        .frame(maxWidth: .infinity)
+
+                        SheetActionTile(
+                            icon: isMuted ? "ic_phosphor_bell_slash" : "ic_phosphor_bell",
+                            title: isMuted ? "Muted" : "Mute",
+                            isActive: isMuted,
+                            isEnabled: !isLeaving && !isCreatingInvite
+                        ) {
+                            onAction(.toggleMuteSpace(spaceId: spaceId))
+                        }
+
+                        if canManageSpace, let onEvent {
+                            SheetActionTile(
+                                icon: "ic_phosphor_gear_six",
+                                title: "Manage",
+                                isEnabled: !isLeaving && !isCreatingInvite
+                            ) {
+                                onEvent(.openSpaceAdminSheet(spaceId: spaceId))
+                            }
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isLeaving || isCreatingInvite)
+                    .padding(.top, 18)
+
+                    if let inviteUrl, !inviteUrl.isEmpty {
+                        HStack(spacing: 8) {
+                            Text(inviteUrl)
+                                .font(.cola(.caption))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button("Copy") {
+                                onAction(.copyText(text: inviteUrl))
+                            }
+                            .buttonStyle(.plain)
+                            .font(.cola(.caption, weight: .semibold))
+                            .foregroundStyle(ColaTheme.accent)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        )
+                        .padding(.top, 8)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+
+                    if let error, !error.isEmpty {
+                        Text(error)
+                            .font(.cola(.caption))
+                            .foregroundStyle(.red)
+                            .padding(.top, 8)
+                    }
+
+                    if canLeave {
+                        SheetDestructiveRow(
+                            title: isLeaving ? "Leaving…" : "Leave space",
+                            isLoading: isLeaving,
+                            isEnabled: !isLeaving && !isCreatingInvite
+                        ) {
+                            confirmLeave = true
+                        }
+                        .padding(.top, 20)
+                    }
                 }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+                .animation(.easeOut(duration: 0.2), value: inviteUrl)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -2433,674 +2583,5 @@ struct SpaceInfoSheetView: View {
         } message: {
             Text("You will leave \(name). You can rejoin later with an invite link.")
         }
-    }
-}
-
-private enum SpaceAdminTab: String, CaseIterable, Identifiable {
-    case settings = "Settings"
-    case channels = "Channels"
-    case roles = "Roles"
-    case moderation = "Moderation"
-    var id: String { rawValue }
-}
-
-private let colaAdminPermissions: [(key: String, label: String)] = [
-    ("community.admin", "Administrator"),
-    ("community.manage", "Manage space"),
-    ("channel.create", "Create channels"),
-    ("channel.update", "Edit channels"),
-    ("channel.delete", "Delete channels"),
-    ("category.create", "Create categories"),
-    ("category.update", "Edit categories"),
-    ("category.delete", "Delete categories"),
-    ("invitation.create", "Create invites"),
-    ("invitation.delete", "Revoke invites"),
-    ("member.kick", "Kick members"),
-    ("member.ban", "Ban members"),
-    ("member.unban", "Unban members"),
-    ("moderation.viewLog", "View mod log"),
-    ("role.manage", "Manage roles"),
-    ("approval.manage", "Manage join requests"),
-]
-
-private let colaRoleColorSwatches: [String] = [
-    "#5865F2", "#23A55A", "#F59E0B", "#E91E63", "#00A8FC", "#9B59B6", "#ED4245",
-]
-
-struct SpaceAdminSheetView: View {
-    let spaceId: String
-    let name: String
-    let descriptionText: String
-    let requiresApprovalToJoin: Bool
-    let linkEmbeds: Bool
-    let permissions: SpaceAdminPermissionsModel
-    let categories: [SpaceCategoryModel]
-    let channels: [ChannelSummaryModel]
-    let invitations: [SpaceInvitationModel]
-    let roles: [SpaceRoleModel]
-    let bans: [BannedMemberModel]
-    let modLog: [ModerationLogEntryModel]
-    let applications: [JoinApplicationModel]
-    let isLoading: Bool
-    let isBusy: Bool
-    let error: String?
-    let onAction: (SheetAction) -> Void
-    let onEvent: (HostEvent) -> Void
-
-    @State private var selectedTab: SpaceAdminTab = .settings
-    @State private var draftName = ""
-    @State private var draftDescription = ""
-    @State private var draftRequiresApproval = false
-    @State private var draftLinkEmbeds = true
-
-    @State private var newCategoryName = ""
-    @State private var editingCategory: SpaceCategoryModel? = nil
-    @State private var editingCategoryName = ""
-
-    @State private var showChannelEditor = false
-    @State private var editingChannel: ChannelSummaryModel? = nil
-    @State private var channelName = ""
-    @State private var channelTopic = ""
-    @State private var channelKind = "text"
-    @State private var channelCategoryRkey = ""
-
-    @State private var showRoleEditor = false
-    @State private var editingRole: SpaceRoleModel? = nil
-    @State private var roleName = ""
-    @State private var roleColor = "#5865F2"
-    @State private var roleHoisted = false
-    @State private var roleMentionable = false
-    @State private var rolePermissions: Set<String> = []
-
-    private var availableTabs: [SpaceAdminTab] {
-        var tabs: [SpaceAdminTab] = []
-        if permissions.canManageSpace || permissions.canManageInvites {
-            tabs.append(.settings)
-        }
-        if permissions.canCreateChannel || permissions.canUpdateChannel || permissions.canDeleteChannel || permissions.canManageCategories {
-            tabs.append(.channels)
-        }
-        if permissions.canManageRoles {
-            tabs.append(.roles)
-        }
-        if permissions.canManageApplications || permissions.canBan || permissions.canUnban || permissions.canViewModLog {
-            tabs.append(.moderation)
-        }
-        return tabs.isEmpty ? [.settings] : tabs
-    }
-
-    private func roleColorValue(_ hex: String?) -> Color {
-        guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "#")),
-              raw.count == 6,
-              let val = UInt32(raw, radix: 16) else { return ColaTheme.accent }
-        return Color(
-            red: Double((val >> 16) & 0xFF) / 255.0,
-            green: Double((val >> 8) & 0xFF) / 255.0,
-            blue: Double(val & 0xFF) / 255.0
-        )
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Manage Space")
-                    .font(.cola(.title3, weight: .bold))
-                Spacer()
-                if isLoading || isBusy {
-                    ProgressView().controlSize(.small)
-                }
-            }
-
-            if availableTabs.count > 1 {
-                Picker("Section", selection: $selectedTab) {
-                    ForEach(availableTabs) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-
-            if let error, !error.isEmpty {
-                Text(error)
-                    .font(.cola(.caption))
-                    .foregroundStyle(.red)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.red.opacity(0.10))
-                    )
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch selectedTab {
-                    case .settings:
-                        settingsSection
-                    case .channels:
-                        channelsSection
-                    case .roles:
-                        rolesSection
-                    case .moderation:
-                        moderationSection
-                    }
-                }
-                .padding(.bottom, 24)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onAppear {
-            draftName = name
-            draftDescription = descriptionText
-            draftRequiresApproval = requiresApprovalToJoin
-            draftLinkEmbeds = linkEmbeds
-            if let first = availableTabs.first, !availableTabs.contains(selectedTab) {
-                selectedTab = first
-            }
-        }
-        .onChange(of: name) { _, next in draftName = next }
-        .onChange(of: descriptionText) { _, next in draftDescription = next }
-        .onChange(of: requiresApprovalToJoin) { _, next in draftRequiresApproval = next }
-        .onChange(of: linkEmbeds) { _, next in draftLinkEmbeds = next }
-        .alert("Rename Category", isPresented: Binding(get: { editingCategory != nil }, set: { if !$0 { editingCategory = nil } })) {
-            TextField("Category name", text: $editingCategoryName)
-            Button("Cancel", role: .cancel) { editingCategory = nil }
-            Button("Save") {
-                if let cat = editingCategory {
-                    onEvent(.updateCategory(spaceId: spaceId, categoryRkey: cat.rkey, name: editingCategoryName))
-                }
-                editingCategory = nil
-            }
-        }
-        .sheet(isPresented: $showChannelEditor) {
-            channelEditorSheet
-        }
-        .sheet(isPresented: $showRoleEditor) {
-            roleEditorSheet
-        }
-    }
-
-    @ViewBuilder
-    private var settingsSection: some View {
-        if permissions.canManageSpace {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Space settings")
-                    .font(.cola(.subheadline, weight: .semibold))
-                TextField("Name", text: $draftName)
-                    .textFieldStyle(.roundedBorder)
-                TextField("Description", text: $draftDescription, axis: .vertical)
-                    .lineLimit(2...4)
-                    .textFieldStyle(.roundedBorder)
-                Toggle("Require approval to join", isOn: $draftRequiresApproval)
-                Toggle("Link embeds", isOn: $draftLinkEmbeds)
-                Button("Save settings") {
-                    onEvent(.updateSpaceSettings(
-                        spaceId: spaceId,
-                        name: draftName,
-                        description: draftDescription,
-                        requiresApprovalToJoin: draftRequiresApproval,
-                        linkEmbeds: draftLinkEmbeds
-                    ))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(ColaTheme.accent)
-                .disabled(isBusy)
-            }
-        }
-
-        if permissions.canManageInvites {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Invitations")
-                        .font(.cola(.subheadline, weight: .semibold))
-                    Spacer()
-                    Button("Create invite") {
-                        onAction(.createSpaceInvite(spaceId: spaceId))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                if invitations.isEmpty {
-                    Text("No active invitations.")
-                        .font(.cola(.caption))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(invitations) { inv in
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(inv.code)
-                                    .font(.cola(.subheadline, weight: .medium))
-                                let usage = inv.maxUses.map { "\(inv.uses)/\($0) uses" } ?? "\(inv.uses) uses"
-                                Text(usage)
-                                    .font(.cola(.caption2))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Copy") {
-                                onAction(.copyText(text: "https://colibri.social/invite/\(inv.code)"))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            Button("Revoke", role: .destructive) {
-                                onEvent(.deleteInvitation(spaceId: spaceId, code: inv.code))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var channelsSection: some View {
-        if permissions.canManageCategories {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Categories")
-                    .font(.cola(.subheadline, weight: .semibold))
-                HStack {
-                    TextField("New category", text: $newCategoryName)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Add") {
-                        let trimmed = newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        onEvent(.createCategory(spaceId: spaceId, name: trimmed))
-                        newCategoryName = ""
-                    }
-                    .buttonStyle(.bordered)
-                }
-                ForEach(categories) { cat in
-                    HStack {
-                        Text(cat.name)
-                            .font(.cola(.subheadline))
-                        Spacer()
-                        Button("Rename") {
-                            editingCategory = cat
-                            editingCategoryName = cat.name
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        Button("Delete", role: .destructive) {
-                            onEvent(.deleteCategory(spaceId: spaceId, categoryRkey: cat.rkey))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-                }
-            }
-        }
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Channels")
-                    .font(.cola(.subheadline, weight: .semibold))
-                Spacer()
-                if permissions.canCreateChannel {
-                    Button("New channel") {
-                        editingChannel = nil
-                        channelName = ""
-                        channelTopic = ""
-                        channelKind = "text"
-                        channelCategoryRkey = ""
-                        showChannelEditor = true
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-            }
-            ForEach(channels) { ch in
-                HStack(spacing: 8) {
-                    Image(systemName: ch.kind == .voice ? "speaker.wave.2" : "number")
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ch.name)
-                            .font(.cola(.subheadline, weight: .medium))
-                        if let cat = ch.categoryName, !cat.isEmpty {
-                            Text(cat)
-                                .font(.cola(.caption2))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    if permissions.canUpdateChannel {
-                        Button("Edit") {
-                            editingChannel = ch
-                            channelName = ch.name
-                            channelTopic = ch.topic
-                            channelKind = ch.kind == .voice ? "voice" : "text"
-                            channelCategoryRkey = ch.categoryId ?? ""
-                            showChannelEditor = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    if permissions.canDeleteChannel {
-                        Button("Delete", role: .destructive) {
-                            onEvent(.deleteChannel(spaceId: spaceId, channelId: ch.id))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var rolesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Roles")
-                    .font(.cola(.subheadline, weight: .semibold))
-                Spacer()
-                Button("New role") {
-                    editingRole = nil
-                    roleName = ""
-                    roleColor = "#5865F2"
-                    roleHoisted = false
-                    roleMentionable = false
-                    rolePermissions = []
-                    showRoleEditor = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            ForEach(roles) { role in
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(roleColorValue(role.color))
-                        .frame(width: 12, height: 12)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(role.name)
-                                .font(.cola(.subheadline, weight: .medium))
-                            if role.protected {
-                                Text("Protected")
-                                    .font(.cola(.caption2))
-                                    .foregroundStyle(.secondary)
-                            } else if role.isDefault {
-                                Text("Default")
-                                    .font(.cola(.caption2))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Text("\(role.memberCount) members · \(role.permissions.count) permissions")
-                            .font(.cola(.caption2))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if !role.protected {
-                        Button("Edit") {
-                            editingRole = role
-                            roleName = role.name
-                            roleColor = role.color ?? "#5865F2"
-                            roleHoisted = role.hoisted
-                            roleMentionable = role.mentionable
-                            rolePermissions = Set(role.permissions)
-                            showRoleEditor = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        if !role.isDefault {
-                            Button("Delete", role: .destructive) {
-                                onEvent(.deleteRole(spaceId: spaceId, roleRkey: role.rkey))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var moderationSection: some View {
-        if permissions.canManageApplications {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Join applications")
-                    .font(.cola(.subheadline, weight: .semibold))
-                if applications.isEmpty {
-                    Text("No pending applications.")
-                        .font(.cola(.caption))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(applications) { app in
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(app.displayName)
-                                    .font(.cola(.subheadline, weight: .medium))
-                                Text("@\(app.handle) · \(app.createdAt)")
-                                    .font(.cola(.caption2))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Approve") {
-                                onEvent(.approveApplication(spaceId: spaceId, did: app.did))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(ColaTheme.accent)
-                            .controlSize(.small)
-                            Button("Dismiss") {
-                                onEvent(.dismissApplication(spaceId: spaceId, did: app.did))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-                    }
-                }
-            }
-        }
-
-        if permissions.canBan || permissions.canUnban {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Bans")
-                    .font(.cola(.subheadline, weight: .semibold))
-                if bans.isEmpty {
-                    Text("No banned members.")
-                        .font(.cola(.caption))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(bans) { ban in
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(ban.displayName)
-                                    .font(.cola(.subheadline, weight: .medium))
-                                Text(ban.reason ?? "@\(ban.handle)")
-                                    .font(.cola(.caption2))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if permissions.canUnban {
-                                Button("Unban") {
-                                    onEvent(.unbanMember(spaceId: spaceId, did: ban.did, reason: nil))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-                    }
-                }
-            }
-        }
-
-        if permissions.canViewModLog {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Moderation log")
-                    .font(.cola(.subheadline, weight: .semibold))
-                if modLog.isEmpty {
-                    Text("No moderation entries yet.")
-                        .font(.cola(.caption))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(modLog) { entry in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text("\(entry.action.capitalized) · \(entry.subjectName)")
-                                    .font(.cola(.subheadline, weight: .medium))
-                                Spacer()
-                                Text(entry.createdAt)
-                                    .font(.cola(.caption2))
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let reason = entry.reason, !reason.isEmpty {
-                                Text(reason)
-                                    .font(.cola(.caption))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-                    }
-                }
-            }
-        }
-    }
-
-    private var channelEditorSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Channel") {
-                    TextField("Name", text: $channelName)
-                    TextField("Topic (optional)", text: $channelTopic)
-                    if editingChannel == nil {
-                        Picker("Type", selection: $channelKind) {
-                            Text("Text").tag("text")
-                            Text("Voice").tag("voice")
-                        }
-                    }
-                    Picker("Category", selection: $channelCategoryRkey) {
-                        Text("Uncategorized").tag("")
-                        ForEach(categories) { cat in
-                            Text(cat.name).tag(cat.rkey)
-                        }
-                    }
-                }
-            }
-            .navigationTitle(editingChannel == nil ? "New Channel" : "Edit Channel")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showChannelEditor = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let cleanName = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let cleanTopic = channelTopic.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let existing = editingChannel {
-                            onEvent(.updateChannel(
-                                spaceId: spaceId,
-                                channelId: existing.id,
-                                name: cleanName,
-                                description: cleanTopic,
-                                categoryRkey: channelCategoryRkey.isEmpty ? nil : channelCategoryRkey,
-                                removeCategory: channelCategoryRkey.isEmpty
-                            ))
-                        } else {
-                            onEvent(.createChannel(
-                                spaceId: spaceId,
-                                name: cleanName,
-                                kind: channelKind,
-                                categoryRkey: channelCategoryRkey.isEmpty ? nil : channelCategoryRkey,
-                                description: cleanTopic.isEmpty ? nil : cleanTopic
-                            ))
-                        }
-                        showChannelEditor = false
-                    }
-                    .disabled(channelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-
-    private var roleEditorSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Details") {
-                    TextField("Role name", text: $roleName)
-                    HStack(spacing: 10) {
-                        ForEach(colaRoleColorSwatches, id: \.self) { hex in
-                            Button {
-                                roleColor = hex
-                            } label: {
-                                Circle()
-                                    .fill(roleColorValue(hex))
-                                    .frame(width: 26, height: 26)
-                                    .overlay(
-                                        Circle().stroke(Color.primary, lineWidth: roleColor == hex ? 2.5 : 0)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Toggle("Display separately", isOn: $roleHoisted)
-                    Toggle("Allow @mentions", isOn: $roleMentionable)
-                }
-                Section("Permissions") {
-                    ForEach(colaAdminPermissions, id: \.key) { perm in
-                        Toggle(perm.label, isOn: Binding(
-                            get: { rolePermissions.contains(perm.key) },
-                            set: { on in
-                                if on {
-                                    rolePermissions.insert(perm.key)
-                                } else {
-                                    rolePermissions.remove(perm.key)
-                                }
-                            }
-                        ))
-                    }
-                }
-            }
-            .navigationTitle(editingRole == nil ? "New Role" : "Edit Role")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showRoleEditor = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let cleanName = roleName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let existing = editingRole {
-                            onEvent(.updateRole(
-                                spaceId: spaceId,
-                                roleRkey: existing.rkey,
-                                name: cleanName,
-                                color: roleColor,
-                                permissions: Array(rolePermissions),
-                                hoisted: roleHoisted,
-                                mentionable: roleMentionable
-                            ))
-                        } else {
-                            onEvent(.createRole(
-                                spaceId: spaceId,
-                                name: cleanName,
-                                color: roleColor,
-                                permissions: Array(rolePermissions),
-                                hoisted: roleHoisted,
-                                mentionable: roleMentionable
-                            ))
-                        }
-                        showRoleEditor = false
-                    }
-                    .disabled(roleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-        .presentationDetents([.large])
     }
 }

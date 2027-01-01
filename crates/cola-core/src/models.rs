@@ -628,3 +628,20 @@ pub struct JoinApplication {
     #[serde(default)]
     pub dismissed: bool,
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorPreferences {
+    #[serde(default)]
+    pub muted_spaces: Vec<String>,
+    #[serde(default)]
+    pub muted_channels: Vec<String>,
+    #[serde(default)]
+    pub community_order: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MuteSubject {
+    Actor(String),
+    Channel(String),
+    Thread(String),
+}

@@ -156,18 +156,19 @@ impl LocalStore for InMemoryStore {
     }
 }
 
-/// Atomic temp-file + rename JSON store.
+/// Atomic temp-file + rename JSON store with an in-memory mirror to avoid
+/// re-reading and re-parsing the full store on every read/write.
 #[derive(Debug)]
 pub struct FileStore {
     path: PathBuf,
-    write_lock: std::sync::Mutex<()>,
+    cache: std::sync::Mutex<Option<StoreData>>,
 }
 
 impl FileStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            write_lock: std::sync::Mutex::new(()),
+            cache: std::sync::Mutex::new(None),
         }
     }
 
@@ -175,12 +176,20 @@ impl FileStore {
         &self.path
     }
 
-    fn read_data(&self) -> Result<StoreData, StorageError> {
-        if !self.path.exists() {
-            return Ok(StoreData::default());
+    fn ensure_loaded<'a>(
+        &self,
+        guard: &'a mut Option<StoreData>,
+    ) -> Result<&'a mut StoreData, StorageError> {
+        if guard.is_none() {
+            let loaded = if self.path.exists() {
+                let bytes = fs::read(&self.path)?;
+                serde_json::from_slice(&bytes)?
+            } else {
+                StoreData::default()
+            };
+            *guard = Some(loaded);
         }
-        let bytes = fs::read(&self.path)?;
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok(guard.as_mut().expect("cache populated"))
     }
 
     fn write_data(&self, data: &StoreData) -> Result<(), StorageError> {
@@ -212,74 +221,74 @@ impl FileStore {
 
 impl LocalStore for FileStore {
     fn save_messages(&self, channel_id: &str, messages: &[Message]) -> Result<(), StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let mut data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         data.channels
             .insert(channel_id.to_string(), cap_messages(messages));
-        self.write_data(&data)
+        self.write_data(data)
     }
 
     fn load_messages(&self, channel_id: &str) -> Result<Vec<Message>, StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         Ok(data.channels.get(channel_id).cloned().unwrap_or_default())
     }
 
     fn save_draft(&self, channel_id: &str, text: &str) -> Result<(), StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let mut data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         if text.is_empty() {
             data.drafts.remove(channel_id);
         } else {
             data.drafts.insert(channel_id.to_string(), text.to_string());
         }
-        self.write_data(&data)
+        self.write_data(data)
     }
 
     fn load_draft(&self, channel_id: &str) -> Result<Option<String>, StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         Ok(data.drafts.get(channel_id).cloned())
     }
 
     fn save_session(&self, session: &PersistedSession) -> Result<(), StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let mut data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         data.session = Some(session.clone());
-        self.write_data(&data)
+        self.write_data(data)
     }
 
     fn load_session(&self) -> Result<Option<PersistedSession>, StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let data = self.read_data()?;
-        Ok(data.session)
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
+        Ok(data.session.clone())
     }
 
     fn clear_session(&self) -> Result<(), StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let mut data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         data.session = None;
-        self.write_data(&data)
+        self.write_data(data)
     }
 
     fn save_workspace_cache(&self, cache: &WorkspaceCache) -> Result<(), StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let mut data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         data.workspace = cache.clone();
-        self.write_data(&data)
+        self.write_data(data)
     }
 
     fn load_workspace_cache(&self) -> Result<WorkspaceCache, StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let data = self.read_data()?;
-        Ok(data.workspace)
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
+        Ok(data.workspace.clone())
     }
 
     fn clear_workspace_cache(&self) -> Result<(), StorageError> {
-        let _guard = self.write_lock.lock().expect("file store lock poisoned");
-        let mut data = self.read_data()?;
+        let mut guard = self.cache.lock().expect("file store lock poisoned");
+        let data = self.ensure_loaded(&mut guard)?;
         data.workspace = WorkspaceCache::default();
         data.channels.clear();
-        self.write_data(&data)
+        self.write_data(data)
     }
 }

@@ -31,3 +31,15 @@ pub extern "C" fn cola_ios_set_feed_touch_down(down: bool) {
         global_store().wake_gpui();
     }
 }
+
+/// Notify Rust that the app returned to the foreground so live sync wakes/reconnects immediately.
+#[unsafe(no_mangle)]
+pub extern "C" fn cola_ios_on_resume() {
+    global_store().on_app_resumed();
+}
+
+/// Notify Rust that the app entered the background so any pending draft write flushes immediately.
+#[unsafe(no_mangle)]
+pub extern "C" fn cola_ios_on_pause() {
+    global_store().on_app_paused();
+}

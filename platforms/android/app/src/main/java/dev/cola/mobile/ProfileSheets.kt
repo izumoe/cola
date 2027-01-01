@@ -1,6 +1,10 @@
 package dev.cola.mobile
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,7 +56,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -658,16 +667,48 @@ fun AccountProfileSheetContent(
         .joinToString(" ")
     var statusEmojiDraft by remember(payload.statusEmoji) { mutableStateOf(payload.statusEmoji) }
     var statusTextDraft by remember(payload.statusText) { mutableStateOf(payload.statusText) }
+    var showConnectionDetails by remember { mutableStateOf(false) }
+    var confirmSignOut by remember { mutableStateOf(false) }
+    val statusDirty = statusTextDraft.trim() != payload.statusText.trim() ||
+        statusEmojiDraft.trim() != payload.statusEmoji.trim()
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text("Sign out?") },
+            text = { Text("You'll need to sign in again to access your spaces.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmSignOut = false
+                        onAction(SheetAction.SignOut)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Sign out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (onOpenSettings != null) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -676,11 +717,16 @@ fun AccountProfileSheetContent(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onOpenSettings) {
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_phosphor_gear_six),
                         contentDescription = "Settings",
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -732,6 +778,7 @@ fun AccountProfileSheetContent(
             }
         }
 
+        Spacer(modifier = Modifier.height(6.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -747,7 +794,7 @@ fun AccountProfileSheetContent(
                 if (payload.pronouns.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                     ) {
                         Text(
                             text = payload.pronouns,
@@ -767,7 +814,7 @@ fun AccountProfileSheetContent(
             if (statusDisplay.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
                     Text(
@@ -789,6 +836,7 @@ fun AccountProfileSheetContent(
         }
 
         // Quick 4-pill presence switcher
+        Spacer(modifier = Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -798,15 +846,11 @@ fun AccountProfileSheetContent(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (selected) {
-                        presenceColor(stateKey).copy(alpha = 0.2f)
+                        presenceColor(stateKey).copy(alpha = 0.18f)
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
                     },
-                    border = if (selected) {
-                        BorderStroke(1.25.dp, presenceColor(stateKey))
-                    } else {
-                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    },
+                    border = if (selected) BorderStroke(1.25.dp, presenceColor(stateKey)) else null,
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(999.dp))
@@ -821,7 +865,7 @@ fun AccountProfileSheetContent(
                         },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -843,126 +887,181 @@ fun AccountProfileSheetContent(
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.fillMaxWidth(),
+        SheetSectionHeader("Custom status")
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "Custom Status",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                OutlinedTextField(
+                    value = statusEmojiDraft,
+                    onValueChange = { statusEmojiDraft = it.take(8) },
+                    placeholder = { Text("😊") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.width(64.dp),
                 )
+                OutlinedTextField(
+                    value = statusTextDraft,
+                    onValueChange = { statusTextDraft = it.take(120) },
+                    placeholder = { Text("What's your status?") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (statusDirty || statusDisplay.isNotEmpty() || statusTextDraft.isNotEmpty() || statusEmojiDraft.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedTextField(
-                        value = statusEmojiDraft,
-                        onValueChange = { statusEmojiDraft = it.take(8) },
-                        placeholder = { Text("😊") },
-                        singleLine = true,
-                        modifier = Modifier.width(64.dp),
-                    )
-                    OutlinedTextField(
-                        value = statusTextDraft,
-                        onValueChange = { statusTextDraft = it.take(120) },
-                        placeholder = { Text("What's your status?") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            onEvent(
-                                HostEvent.SetOnlineStatus(
-                                    onlineState = payload.onlineState,
-                                    statusText = statusTextDraft.trim(),
-                                    statusEmoji = statusEmojiDraft.trim(),
-                                ),
-                            )
-                        },
-                    ) {
-                        Text("Save Status")
-                    }
-                    if (statusDisplay.isNotEmpty() || statusTextDraft.isNotEmpty() || statusEmojiDraft.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                statusEmojiDraft = ""
-                                statusTextDraft = ""
-                                onEvent(
-                                    HostEvent.SetOnlineStatus(
-                                        onlineState = payload.onlineState,
-                                        statusText = "",
-                                        statusEmoji = "",
-                                    ),
-                                )
-                            },
+                    if (statusDirty) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .clickable {
+                                    onEvent(
+                                        HostEvent.SetOnlineStatus(
+                                            onlineState = payload.onlineState,
+                                            statusText = statusTextDraft.trim(),
+                                            statusEmoji = statusEmojiDraft.trim(),
+                                        ),
+                                    )
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
                         ) {
-                            Text("Clear")
+                            Text(
+                                text = "Save status",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
                         }
                     }
+                    if (statusDisplay.isNotEmpty() || statusTextDraft.isNotEmpty() || statusEmojiDraft.isNotEmpty()) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    statusEmojiDraft = ""
+                                    statusTextDraft = ""
+                                    onEvent(
+                                        HostEvent.SetOnlineStatus(
+                                            onlineState = payload.onlineState,
+                                            statusText = "",
+                                            statusEmoji = "",
+                                        ),
+                                    )
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text("Auth: ${payload.authMethodLabel}", style = MaterialTheme.typography.bodySmall)
-                Text("DID: ${payload.did}", style = MaterialTheme.typography.bodySmall)
-                Text("PDS: ${payload.pdsUrl}", style = MaterialTheme.typography.bodySmall)
-                Text("AppView: ${payload.appviewUrl}", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-
-        if (payload.canEdit) {
-            Button(
-                onClick = { onAction(SheetAction.OpenEditProfile) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_phosphor_pencil_simple),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+        SheetSectionHeader("Account")
+        SheetGroup {
+            if (payload.canEdit) {
+                SheetNavRow(
+                    iconRes = R.drawable.ic_phosphor_pencil_simple,
+                    title = "Edit profile",
+                    onClick = { onAction(SheetAction.OpenEditProfile) },
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Edit Profile")
+                SheetRowDivider()
+            }
+            SheetNavRow(
+                iconRes = R.drawable.ic_phosphor_sparkle,
+                title = "Switch to demo space",
+                onClick = { onAction(SheetAction.SwitchToDemo) },
+            )
+            SheetRowDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showConnectionDetails = !showConnectionDetails }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.width(22.dp), contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_phosphor_link),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Connection details",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    painter = painterResource(
+                        if (showConnectionDetails) R.drawable.ic_phosphor_caret_down
+                        else R.drawable.ic_phosphor_caret_right,
+                    ),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            AnimatedVisibility(visible = showConnectionDetails) {
+                Column {
+                    SheetRowDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Auth: ${payload.authMethodLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "DID: ${payload.did}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable {
+                                onAction(SheetAction.CopyText(text = payload.did))
+                            },
+                        )
+                        Text(
+                            text = "PDS: ${payload.pdsUrl}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "AppView: ${payload.appviewUrl}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = { onAction(SheetAction.SwitchToDemo) },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Demo Space")
-            }
-            Button(
-                onClick = { onAction(SheetAction.SignOut) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError,
-                ),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Sign Out")
-            }
-        }
+        Spacer(modifier = Modifier.height(20.dp))
+        SheetDestructiveRow(
+            title = "Sign out",
+            onClick = { confirmSignOut = true },
+        )
     }
 }
 
@@ -1529,49 +1628,50 @@ fun EmojiPackSheetContent(
             )
         }
 
-        // Clean Discord-style 6-column dense emoji grid (no truncated label clutter under tiles).
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            when {
-                payload.isLoading -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 36.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                    }
+        // Clean Discord-style 6-column dense emoji grid (lazily composed).
+        when {
+            payload.isLoading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 36.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                 }
+            }
 
-                payload.error != null && payload.emojis.isEmpty() -> {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = payload.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
+            payload.error != null && payload.emojis.isEmpty() -> {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = payload.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
                 }
+            }
 
-                else -> {
-                    val loadedOnly = payload.emojis.filter { !it.imageLocalPath.isNullOrBlank() }
-                    val displayed = if (loadedOnly.isNotEmpty()) {
-                        loadedOnly.take(72)
-                    } else {
-                        payload.emojis.take(48)
-                    }
-                    displayed.chunked(6).forEach { rowItems ->
+            else -> {
+                val loadedOnly = remember(payload.emojis) {
+                    payload.emojis.filter { !it.imageLocalPath.isNullOrBlank() }
+                }
+                val displayed = remember(payload.emojis, loadedOnly) {
+                    if (loadedOnly.isNotEmpty()) loadedOnly.take(72) else payload.emojis.take(48)
+                }
+                val rows = remember(displayed) { displayed.chunked(6) }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(rows, key = { idx, _ -> "pack_sheet_row:$idx" }) { _, rowItems ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1612,14 +1712,20 @@ fun EmojiPackSheetContent(
                         }
                     }
                     if (payload.emojis.size > displayed.size) {
-                        Text(
-                            text = "+${payload.emojis.size - displayed.size} more in pack",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(top = 6.dp, bottom = 8.dp),
-                        )
+                        item(key = "pack_sheet_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp, bottom = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "+${payload.emojis.size - displayed.size} more in pack",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1953,6 +2059,7 @@ fun ChannelInfoSheetContent(
     var memberQuery by remember(channelId) { mutableStateOf("") }
     var showNewThreadDialog by remember(channelId) { mutableStateOf(false) }
     var newThreadName by remember(channelId) { mutableStateOf("") }
+    var confirmDeleteThread by remember(activeThread?.id) { mutableStateOf(false) }
 
     val sortedMembers = remember(members, memberQuery) {
         val q = memberQuery.trim().lowercase()
@@ -2001,6 +2108,33 @@ fun ChannelInfoSheetContent(
             },
             dismissButton = {
                 TextButton(onClick = { showNewThreadDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (confirmDeleteThread && activeThread != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteThread = false },
+            title = { Text("Delete thread?") },
+            text = { Text("Messages in this thread will be gone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteThread = false
+                        onAction(SheetAction.DeleteThread(threadId = activeThread.id))
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteThread = false }) {
                     Text("Cancel")
                 }
             },
@@ -2066,82 +2200,70 @@ fun ChannelInfoSheetContent(
         }
 
         if (activeThread != null) {
-            if (activeThread.following) {
-                OutlinedButton(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SheetActionTile(
+                    iconRes = R.drawable.ic_phosphor_bell_bold,
+                    title = if (activeThread.following) "Following" else "Follow",
+                    isActive = activeThread.following,
                     onClick = {
                         onAction(SheetAction.ToggleFollowThread(threadId = activeThread.id))
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Following")
+                    modifier = Modifier.weight(1f),
+                )
+                if (activeThread.canClose) {
+                    SheetActionTile(
+                        iconRes = if (activeThread.isClosed) R.drawable.ic_phosphor_arrows_clockwise else R.drawable.ic_phosphor_check,
+                        title = if (activeThread.isClosed) "Reopen" else "Close",
+                        isActive = activeThread.isClosed,
+                        onClick = {
+                            onAction(
+                                SheetAction.SetThreadClosed(
+                                    threadId = activeThread.id,
+                                    closed = !activeThread.isClosed,
+                                ),
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-            } else {
-                Button(
-                    onClick = {
-                        onAction(SheetAction.ToggleFollowThread(threadId = activeThread.id))
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Follow thread")
-                }
-            }
-            if (activeThread.canClose || activeThread.canLock) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (activeThread.canClose) {
-                        OutlinedButton(
-                            onClick = {
-                                onAction(
-                                    SheetAction.SetThreadClosed(
-                                        threadId = activeThread.id,
-                                        closed = !activeThread.isClosed,
-                                    ),
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (activeThread.isClosed) "Reopen" else "Close")
-                        }
-                    }
-                    if (activeThread.canLock) {
-                        OutlinedButton(
-                            onClick = {
-                                onAction(
-                                    SheetAction.SetThreadLocked(
-                                        threadId = activeThread.id,
-                                        locked = !activeThread.isLocked,
-                                    ),
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (activeThread.isLocked) "Unlock" else "Lock")
-                        }
-                    }
-                }
-            }
-            if (activeThread.canDelete) {
-                Button(
-                    onClick = {
-                        onAction(SheetAction.DeleteThread(threadId = activeThread.id))
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Delete thread")
+                if (activeThread.canLock) {
+                    SheetActionTile(
+                        iconRes = if (activeThread.isLocked) R.drawable.ic_phosphor_lock_simple_open else R.drawable.ic_phosphor_lock_simple,
+                        title = if (activeThread.isLocked) "Unlock" else "Lock",
+                        isActive = activeThread.isLocked,
+                        onClick = {
+                            onAction(
+                                SheetAction.SetThreadLocked(
+                                    threadId = activeThread.id,
+                                    locked = !activeThread.isLocked,
+                                ),
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         } else {
-            OutlinedButton(
-                onClick = { onAction(SheetAction.ToggleMuteChannel(channelId = channelId)) },
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(if (payload.isMuted) "Unmute channel" else "Mute channel")
+                SheetActionTile(
+                    iconRes = if (payload.isMuted) R.drawable.ic_phosphor_bell_slash_bold else R.drawable.ic_phosphor_bell_bold,
+                    title = if (payload.isMuted) "Muted" else "Mute",
+                    isActive = payload.isMuted,
+                    onClick = { onAction(SheetAction.ToggleMuteChannel(channelId = channelId)) },
+                    modifier = Modifier.weight(1f),
+                )
+                SheetActionTile(
+                    iconRes = R.drawable.ic_phosphor_plus,
+                    title = "New thread",
+                    onClick = { showNewThreadDialog = true },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
 
@@ -2199,21 +2321,6 @@ fun ChannelInfoSheetContent(
 
         when (selectedTab) {
             ChannelInfoTab.THREADS -> {
-                if (activeThread == null) {
-                    OutlinedButton(
-                        onClick = { showNewThreadDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_phosphor_plus),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("New thread")
-                    }
-                }
-
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2450,6 +2557,13 @@ fun ChannelInfoSheetContent(
                 }
             }
         }
+
+        if (activeThread != null && activeThread.canDelete) {
+            SheetDestructiveRow(
+                title = "Delete thread",
+                onClick = { confirmDeleteThread = true },
+            )
+        }
     }
 }
 
@@ -2671,86 +2785,111 @@ fun UserProfileSheetContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
+                    .padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
+                SheetActionTile(
+                    iconRes = R.drawable.ic_phosphor_at,
+                    title = "Copy handle",
                     onClick = { onAction(SheetAction.CopyText(text = "@${payload.handle}")) },
                     modifier = Modifier.weight(1f),
-                ) {
-                    Text("Copy handle")
-                }
-                OutlinedButton(
+                )
+                SheetActionTile(
+                    iconRes = R.drawable.ic_phosphor_copy,
+                    title = "Copy DID",
                     onClick = { onAction(SheetAction.CopyText(text = payload.did)) },
                     modifier = Modifier.weight(1f),
-                ) {
-                    Text("Copy DID")
-                }
+                )
             }
 
             if (payload.spaceId != null && onEvent != null && (payload.canManageRoles || payload.canKick || payload.canBan)) {
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                Text("Moderation", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                if (payload.canManageRoles && payload.spaceRoles.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        payload.spaceRoles.filter { !it.protected && !it.isDefault }.forEach { role ->
-                            val selected = role.rkey in selectedRoles
-                            FilterChip(
-                                selected = selected,
+                val editableRoles = payload.spaceRoles.filter { !it.protected && !it.isDefault }
+                val rolesDirty = selectedRoles != payload.memberRoles.toSet()
+
+                if (payload.canManageRoles && editableRoles.isNotEmpty()) {
+                    SheetSectionHeader("Roles")
+                    SheetGroup {
+                        editableRoles.forEachIndexed { idx, role ->
+                            val isOn = role.rkey in selectedRoles
+                            SheetItemRow(
+                                title = role.name,
                                 onClick = {
-                                    selectedRoles = if (selected) selectedRoles - role.rkey else selectedRoles + role.rkey
+                                    selectedRoles = if (isOn) selectedRoles - role.rkey else selectedRoles + role.rkey
                                 },
-                                label = { Text(role.name) },
+                                leading = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColorOrNull(role.color) ?: MaterialTheme.colorScheme.primary),
+                                    )
+                                },
+                                trailing = if (isOn) {
+                                    {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_phosphor_check),
+                                            contentDescription = "Assigned",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             )
+                            if (idx < editableRoles.lastIndex) SheetRowDivider()
                         }
                     }
-                    Button(
-                        onClick = {
-                            val defaultKeys = payload.spaceRoles.filter { it.isDefault }.map { it.rkey }
-                            onEvent(
-                                HostEvent.SetMemberRoles(
-                                    payload.spaceId,
-                                    payload.did,
-                                    (selectedRoles + defaultKeys).toList(),
-                                ),
+                    if (rolesDirty) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .clickable {
+                                    val defaultKeys = payload.spaceRoles.filter { it.isDefault }.map { it.rkey }
+                                    onEvent(
+                                        HostEvent.SetMemberRoles(
+                                            payload.spaceId,
+                                            payload.did,
+                                            (selectedRoles + defaultKeys).toList(),
+                                        ),
+                                    )
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Save roles",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimary,
                             )
-                        },
-                    ) {
-                        Text("Save roles")
+                        }
                     }
                 }
+
                 if (payload.canKick || payload.canBan) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (payload.canKick) {
-                            OutlinedButton(
-                                onClick = {
-                                    kickReason = ""
-                                    showKickDialog = true
-                                },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Kick") }
-                        }
-                        if (payload.canBan) {
-                            Button(
-                                onClick = {
-                                    banReason = ""
-                                    banHideMessages = ""
-                                    showBanDialog = true
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) { Text("Ban") }
-                        }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    if (payload.canKick) {
+                        SheetDestructiveRow(
+                            title = "Kick member",
+                            onClick = {
+                                kickReason = ""
+                                showKickDialog = true
+                            },
+                        )
+                    }
+                    if (payload.canBan) {
+                        SheetDestructiveRow(
+                            title = "Ban member",
+                            onClick = {
+                                banReason = ""
+                                banHideMessages = ""
+                                showBanDialog = true
+                            },
+                        )
                     }
                 }
             }
@@ -2794,150 +2933,201 @@ fun SpaceInfoSheetContent(
         )
     }
 
+    val hasInvite = !payload.inviteUrl.isNullOrBlank()
+    val bannerBitmap = rememberColaBitmap(
+        remoteUrl = payload.bannerUrl,
+        localPath = payload.bannerLocalPath,
+        maxDimPx = 1080,
+    )
+    val bannerFallbackBrush = Brush.linearGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.primary,
+            lerp(MaterialTheme.colorScheme.primary, Color.Black, 0.45f),
+        ),
+    )
+    val subtitle = buildList {
+        if (payload.handle.isNotBlank()) add("@${payload.handle}")
+        if (payload.memberCount > 0) add("${payload.memberCount} members")
+    }.joinToString(" · ")
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(104.dp)
+                .background(bannerFallbackBrush),
         ) {
-            ColaAvatar(
-                displayName = payload.name,
-                initials = avatarInitialsFromName(payload.name),
-                avatarUrl = payload.iconUrl,
-                localPath = payload.iconLocalPath,
-                shape = RoundedCornerShape(16.dp),
-                backgroundColor = MaterialTheme.colorScheme.primary,
-                fontSize = 20.sp,
-                modifier = Modifier.size(56.dp),
+            if (bannerBitmap != null) {
+                Image(
+                    bitmap = bannerBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val overlapPx = 36.dp.roundToPx()
+                        layout(placeable.width, (placeable.height - overlapPx).coerceAtLeast(0)) {
+                            placeable.place(0, -overlapPx)
+                        }
+                    }
+                    .background(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(22.dp),
+                    )
+                    .padding(4.dp),
+            ) {
+                ColaAvatar(
+                    displayName = payload.name,
+                    initials = avatarInitialsFromName(payload.name),
+                    avatarUrl = payload.iconUrl,
+                    localPath = payload.iconLocalPath,
+                    shape = RoundedCornerShape(18.dp),
+                    backgroundColor = MaterialTheme.colorScheme.primary,
+                    fontSize = 22.sp,
+                    modifier = Modifier.size(64.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = payload.name,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(modifier = Modifier.weight(1f)) {
+
+            if (subtitle.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = payload.name,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = buildList {
-                    if (payload.handle.isNotBlank()) add("@${payload.handle}")
-                    if (payload.memberCount > 0) add("${payload.memberCount} members")
-                }.joinToString(" · ")
-                if (subtitle.isNotEmpty()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            }
+
+            if (payload.description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = payload.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SheetActionTile(
+                    iconRes = if (hasInvite) R.drawable.ic_phosphor_check else R.drawable.ic_phosphor_plus,
+                    title = if (hasInvite) "Copied" else "Invite",
+                    isActive = hasInvite,
+                    isLoading = payload.isCreatingInvite,
+                    enabled = !payload.isLeaving && !payload.isCreatingInvite,
+                    onClick = {
+                        val url = payload.inviteUrl
+                        if (!url.isNullOrBlank()) {
+                            onAction(SheetAction.CopyText(text = url))
+                        } else {
+                            onAction(SheetAction.CreateSpaceInvite(spaceId = payload.spaceId))
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+
+                SheetActionTile(
+                    iconRes = if (payload.isMuted) R.drawable.ic_phosphor_bell_slash_bold else R.drawable.ic_phosphor_bell_bold,
+                    title = if (payload.isMuted) "Muted" else "Mute",
+                    isActive = payload.isMuted,
+                    enabled = !payload.isLeaving && !payload.isCreatingInvite,
+                    onClick = { onAction(SheetAction.ToggleMuteSpace(spaceId = payload.spaceId)) },
+                    modifier = Modifier.weight(1f),
+                )
+
+                if (payload.canManageSpace && onEvent != null) {
+                    SheetActionTile(
+                        iconRes = R.drawable.ic_phosphor_gear_six,
+                        title = "Manage",
+                        enabled = !payload.isLeaving && !payload.isCreatingInvite,
+                        onClick = { onEvent(HostEvent.OpenSpaceAdminSheet(spaceId = payload.spaceId)) },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
-        }
 
-        if (payload.description.isNotBlank()) {
-            Text(
-                text = payload.description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        Button(
-            onClick = { onAction(SheetAction.CreateSpaceInvite(spaceId = payload.spaceId)) },
-            enabled = !payload.isCreatingInvite && !payload.isLeaving,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            if (payload.isCreatingInvite) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Creating invite...")
-            } else {
-                Text("Create & copy invite link")
-            }
-        }
-
-        if (!payload.inviteUrl.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
+            AnimatedVisibility(
+                visible = hasInvite,
+                enter = fadeIn() + expandVertically(),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Text(
-                        text = payload.inviteUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(
-                        onClick = { onAction(SheetAction.CopyText(text = payload.inviteUrl)) },
+                Column {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Copy")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        ) {
+                            Text(
+                                text = payload.inviteUrl.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    payload.inviteUrl?.let { onAction(SheetAction.CopyText(text = it)) }
+                                },
+                            ) {
+                                Text("Copy")
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        if (!payload.error.isNullOrBlank()) {
-            Text(
-                text = payload.error,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        if (payload.canManageSpace && onEvent != null) {
-            OutlinedButton(
-                onClick = { onEvent(HostEvent.OpenSpaceAdminSheet(spaceId = payload.spaceId)) },
-                enabled = !payload.isLeaving && !payload.isCreatingInvite,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Manage Space")
+            if (!payload.error.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = payload.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
-        }
 
-        OutlinedButton(
-            onClick = { onAction(SheetAction.ToggleMuteSpace(spaceId = payload.spaceId)) },
-            enabled = !payload.isLeaving && !payload.isCreatingInvite,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(if (payload.isMuted) "Unmute Space" else "Mute Space")
-        }
-
-        if (payload.canLeave) {
-            OutlinedButton(
-                onClick = { confirmLeave = true },
-                enabled = !payload.isLeaving && !payload.isCreatingInvite,
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (payload.isLeaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Leaving...")
-                } else {
-                    Text("Leave Space")
-                }
+            if (payload.canLeave) {
+                Spacer(modifier = Modifier.height(20.dp))
+                SheetDestructiveRow(
+                    title = if (payload.isLeaving) "Leaving…" else "Leave space",
+                    isLoading = payload.isLeaving,
+                    enabled = !payload.isLeaving && !payload.isCreatingInvite,
+                    onClick = { confirmLeave = true },
+                )
             }
+
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }

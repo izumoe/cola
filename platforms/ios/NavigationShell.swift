@@ -887,6 +887,15 @@ private struct SheetDetailView: View {
     let onAction: (SheetAction) -> Void
     let onCancelEdit: () -> Void
 
+    private var isEdgeToEdge: Bool {
+        switch sheet.payload {
+        case .spaceInfo, .spaceAdmin:
+            return true
+        default:
+            return false
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             switch sheet.payload {
@@ -1061,7 +1070,7 @@ private struct SheetDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(20)
+        .padding(isEdgeToEdge ? 0 : 20)
     }
 }
 

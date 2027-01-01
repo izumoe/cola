@@ -101,6 +101,14 @@ class ColaBridgeContractTest {
                 sheetId = "s-acct",
                 action = SheetAction.OpenEditProfile,
             ),
+            HostEvent.ApplyChannelLayout(
+                spaceId = "space-1",
+                categoryOrder = listOf("cat-b", "cat-a"),
+                groups = listOf(
+                    ChannelLayoutGroupModel(categoryRkey = null, channelIds = listOf("ch-1")),
+                    ChannelLayoutGroupModel(categoryRkey = "cat-b", channelIds = emptyList()),
+                ),
+            ),
         )
 
         for (event in events) {

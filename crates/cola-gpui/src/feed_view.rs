@@ -69,8 +69,8 @@ const SWIPE_REPLY_THRESHOLD: f32 = -56.0;
 const SWIPE_REPLY_MAX: f32 = -84.0;
 const PACK_EMBED_MAX_PREVIEWS: usize = 16;
 const OVERSCROLL_RESISTANCE: f32 = 0.55;
-const OVERSCROLL_SPRING_STIFFNESS: f32 = 280.0;
-const OVERSCROLL_SPRING_DAMPING: f32 = 33.5;
+const OVERSCROLL_SPRING_STIFFNESS: f32 = 300.0;
+const OVERSCROLL_SPRING_DAMPING: f32 = 36.0;
 
 fn rubber_band(raw: f32, viewport_h: f32) -> f32 {
     let h = viewport_h.max(240.0);
@@ -84,12 +84,6 @@ fn inverse_rubber_band(damped: f32, viewport_h: f32) -> f32 {
     let abs = damped.abs().min(h * 0.98);
     let raw = (abs * h) / (OVERSCROLL_RESISTANCE * (h - abs));
     raw.copysign(damped)
-}
-
-fn momentum_bounce_impulse(dy: f32) -> (f32, f32) {
-    let vel = (dy * 42.0).clamp(-1800.0, 1800.0);
-    let y = (dy * 0.45).clamp(-20.0, 20.0);
-    (y, vel)
 }
 
 struct SwipeReplyState {
@@ -112,7 +106,9 @@ pub struct ColaFeedView {
     last_scroll_to_message_seq: u64,
     last_item_count: usize,
     decoded_images: HashMap<String, Arc<RenderImage>>,
+    decoding_images: HashSet<String>,
     failed_images: HashSet<String>,
+    media_dirty: bool,
     revealed_spoilers: HashSet<String>,
     requested_invites: HashSet<String>,
     requested_packs: HashSet<String>,
@@ -127,7 +123,6 @@ pub struct ColaFeedView {
     overscroll_raw: f32,
     overscroll_y: f32,
     overscroll_vel: f32,
-    overscroll_bouncing: bool,
     overscroll_seq: u64,
     overscroll_spring_task: Option<Task<()>>,
 }
@@ -168,7 +163,9 @@ impl ColaFeedView {
             last_scroll_to_message_seq,
             last_item_count: item_count,
             decoded_images: HashMap::new(),
+            decoding_images: HashSet::new(),
             failed_images: HashSet::new(),
+            media_dirty: true,
             revealed_spoilers: HashSet::new(),
             requested_invites: HashSet::new(),
             requested_packs: HashSet::new(),
@@ -183,7 +180,6 @@ impl ColaFeedView {
             overscroll_raw: 0.0,
             overscroll_y: 0.0,
             overscroll_vel: 0.0,
-            overscroll_bouncing: false,
             overscroll_seq: 0,
             overscroll_spring_task: None,
         }
@@ -287,7 +283,6 @@ impl ColaFeedView {
         self.overscroll_raw = 0.0;
         self.overscroll_y = 0.0;
         self.overscroll_vel = 0.0;
-        self.overscroll_bouncing = false;
     }
 
     fn handle_overscroll_capture(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
@@ -302,11 +297,11 @@ impl ColaFeedView {
         let top = self.list_state.logical_scroll_top();
         let max_scroll = f32::from(self.list_state.max_offset_for_scrollbar().y);
         let cur_scroll = -f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
-        let at_top = (top.item_ix == 0 && f32::from(top.offset_in_item) <= 0.5) || cur_scroll <= 0.5;
+        let at_top = top.item_ix == 0 && f32::from(top.offset_in_item) <= 0.5;
         let item_count = self.list_state.item_count();
         let at_bottom = item_count == 0
             || top.item_ix >= item_count
-            || cur_scroll >= max_scroll - 1.0
+            || (max_scroll > 0.5 && cur_scroll >= max_scroll - 1.0)
             || self
                 .list_state
                 .bounds_for_item(item_count - 1)
@@ -314,32 +309,14 @@ impl ColaFeedView {
         let touch_down = is_physical_touch_down(event.touch_phase);
 
         if !touch_down || matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            if self.overscroll_bouncing {
-                return true;
-            }
             if self.overscroll_y.abs() > 0.25 || self.overscroll_raw.abs() > 0.25 {
                 if self.overscroll_spring_task.is_none() {
                     self.start_overscroll_spring(cx);
                 }
                 return true;
             }
-            if !touch_down
-                && event.touch_phase == TouchPhase::Moved
-                && dy.abs() > dx.abs()
-                && ((at_top && dy > 1.5) || (at_bottom && dy < -1.5))
-            {
-                let (y, vel) = momentum_bounce_impulse(dy);
-                self.overscroll_raw = 0.0;
-                self.overscroll_y = y;
-                self.overscroll_vel = vel;
-                self.overscroll_bouncing = true;
-                self.start_overscroll_spring(cx);
-                return true;
-            }
             return false;
         }
-
-        self.overscroll_bouncing = false;
 
         if self.overscroll_raw == 0.0 && self.overscroll_y.abs() > 0.25 {
             self.overscroll_raw = inverse_rubber_band(self.overscroll_y, viewport_h);
@@ -387,7 +364,7 @@ impl ColaFeedView {
             let mut last = Instant::now();
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(8))
+                    .timer(Duration::from_millis(16))
                     .await;
                 let now = Instant::now();
                 let dt = now.duration_since(last).as_secs_f32().clamp(0.001, 0.032);
@@ -404,7 +381,6 @@ impl ColaFeedView {
                         if view.overscroll_y.abs() < 0.35 && view.overscroll_vel.abs() < 2.0 {
                             view.overscroll_y = 0.0;
                             view.overscroll_vel = 0.0;
-                            view.overscroll_bouncing = false;
                             view.overscroll_spring_task = None;
                             cx.notify();
                             false
@@ -782,8 +758,13 @@ impl ColaFeedView {
             return;
         }
         let svg_renderer = cx.svg_renderer();
+        let animate_gifs = self.snapshot.animate_gifs;
+        let mut to_decode: Vec<(String, Arc<[u8]>, MediaFormat)> = Vec::new();
         for url in urls {
-            if self.decoded_images.contains_key(&url) || self.failed_images.contains(&url) {
+            if self.decoded_images.contains_key(&url)
+                || self.decoding_images.contains(&url)
+                || self.failed_images.contains(&url)
+            {
                 continue;
             }
             let cached_opt = if url.starts_with("file://") {
@@ -794,29 +775,66 @@ impl ColaFeedView {
             let Some(cached) = cached_opt else {
                 continue;
             };
-            if cached.format == MediaFormat::Png {
-                if let Some(apng) = decode_apng_image(&cached.bytes) {
-                    self.decoded_images.insert(url, apng);
-                    continue;
-                }
-            }
-            let format = match cached.format {
-                MediaFormat::Webp => ImageFormat::Webp,
-                MediaFormat::Png => ImageFormat::Png,
-                MediaFormat::Jpeg => ImageFormat::Jpeg,
-                MediaFormat::Gif => ImageFormat::Gif,
-            };
-            let image = Image::from_bytes(format, cached.bytes.to_vec());
-            match image.to_image_data(svg_renderer.clone()) {
-                Ok(render_img) => {
-                    self.decoded_images.insert(url, render_img);
-                }
-                Err(err) => {
-                    log::warn!("cola-gpui: failed to decode media image: {err}");
-                    self.failed_images.insert(url);
-                }
-            }
+            self.decoding_images.insert(url.clone());
+            to_decode.push((url, cached.bytes, cached.format));
         }
+        if to_decode.is_empty() {
+            return;
+        }
+        cx.spawn(async move |weak_view, cx| {
+            let decoded_batch = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut results: Vec<(String, Result<Arc<RenderImage>, String>)> =
+                        Vec::with_capacity(to_decode.len());
+                    for (url, bytes, format) in to_decode {
+                        let res = if format == MediaFormat::Png && animate_gifs {
+                            if let Some(apng) = decode_apng_image(&bytes) {
+                                Ok(apng)
+                            } else {
+                                let image = Image::from_bytes(ImageFormat::Png, bytes.to_vec());
+                                image
+                                    .to_image_data(svg_renderer.clone())
+                                    .map_err(|e| e.to_string())
+                            }
+                        } else {
+                            let fmt = match format {
+                                MediaFormat::Webp => ImageFormat::Webp,
+                                MediaFormat::Png => ImageFormat::Png,
+                                MediaFormat::Jpeg => ImageFormat::Jpeg,
+                                MediaFormat::Gif => ImageFormat::Gif,
+                            };
+                            let image = Image::from_bytes(fmt, bytes.to_vec());
+                            image
+                                .to_image_data(svg_renderer.clone())
+                                .map_err(|e| e.to_string())
+                        };
+                        results.push((url, res));
+                    }
+                    results
+                })
+                .await;
+            let _ = weak_view.update(cx, |view, cx| {
+                let mut any_ready = false;
+                for (url, res) in decoded_batch {
+                    view.decoding_images.remove(&url);
+                    match res {
+                        Ok(render_img) => {
+                            view.decoded_images.insert(url, render_img);
+                            any_ready = true;
+                        }
+                        Err(err) => {
+                            log::warn!("cola-gpui: failed to decode media image: {err}");
+                            view.failed_images.insert(url);
+                        }
+                    }
+                }
+                if any_ready {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn snapshot(&self) -> &Arc<ViewSnapshot> {
@@ -848,6 +866,7 @@ impl ColaFeedView {
         }
 
         self.snapshot = next;
+        self.media_dirty = true;
 
         if should_scroll_to_msg {
             self.last_scroll_to_message_seq = self.snapshot.scroll_to_message_seq;
@@ -4047,7 +4066,10 @@ impl ColaFeedView {
 
 impl Render for ColaFeedView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.ensure_media_decoded(cx);
+        if self.media_dirty {
+            self.media_dirty = false;
+            self.ensure_media_decoded(cx);
+        }
         if !is_physical_touch_down(TouchPhase::Moved)
             && (self.overscroll_y.abs() > 0.25 || self.overscroll_raw.abs() > 0.25)
             && self.overscroll_spring_task.is_none()
@@ -4165,7 +4187,7 @@ pub fn mount_cola_window(cx: &mut App, store: Arc<ColaStore>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{inverse_rubber_band, momentum_bounce_impulse, rubber_band};
+    use super::{inverse_rubber_band, rubber_band};
 
     #[test]
     fn rubber_band_is_symmetric_monotonic_and_bounded() {
@@ -4183,18 +4205,5 @@ mod tests {
             let round_tripped = inverse_rubber_band(rubber_band(raw, h), h);
             assert!((round_tripped - raw).abs() < 1e-3);
         }
-    }
-
-    #[test]
-    fn momentum_bounce_impulse_is_symmetric_and_bounded() {
-        let (y_top, v_top) = momentum_bounce_impulse(12.0);
-        let (y_bot, v_bot) = momentum_bounce_impulse(-12.0);
-        assert!(y_top > 0.0 && v_top > 0.0);
-        assert!((y_top + y_bot).abs() < 1e-4);
-        assert!((v_top + v_bot).abs() < 1e-4);
-
-        let (y_big, v_big) = momentum_bounce_impulse(-1000.0);
-        assert_eq!(y_big, -20.0);
-        assert_eq!(v_big, -1800.0);
     }
 }

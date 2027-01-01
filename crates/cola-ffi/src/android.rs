@@ -200,6 +200,7 @@ pub unsafe extern "system" fn Java_dev_cola_mobile_ColaBridge_nativeOnResume(
     _class: JClass<'_>,
 ) {
     host::resumed();
+    global_store().on_app_resumed();
 }
 
 /// # Safety
@@ -209,6 +210,7 @@ pub unsafe extern "system" fn Java_dev_cola_mobile_ColaBridge_nativeOnPause(
     _env_ptr: *mut c_void,
     _class: JClass<'_>,
 ) {
+    global_store().on_app_paused();
     host::paused();
 }
 

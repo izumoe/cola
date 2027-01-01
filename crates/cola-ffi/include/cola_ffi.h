@@ -22,6 +22,8 @@ void cola_ffi_simulate_tap_message(const char *message_id);
 void cola_ios_register_app(void);
 void cola_ios_start_embedded(void);
 void cola_ios_set_feed_touch_down(bool down);
+void cola_ios_on_resume(void);
+void cola_ios_on_pause(void);
 void *gpui_ios_get_window(void);
 void *gpui_ios_view_controller(void *window);
 void gpui_ios_layout_view(void *window);

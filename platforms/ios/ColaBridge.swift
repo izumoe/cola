@@ -780,6 +780,16 @@ struct ComposerSnapshot: Codable, Equatable {
     }
 }
 
+struct ChannelLayoutGroupModel: Codable, Equatable {
+    let categoryRkey: String?
+    let channelIds: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case categoryRkey = "category_rkey"
+        case channelIds = "channel_ids"
+    }
+}
+
 struct SpaceCategoryModel: Codable, Equatable, Identifiable {
     var id: String { rkey }
     let rkey: String
@@ -803,6 +813,7 @@ struct SpaceCategoryModel: Codable, Equatable, Identifiable {
 struct SpaceInvitationModel: Codable, Equatable, Identifiable {
     var id: String { code }
     let code: String
+    let url: String
     let createdBy: String
     let active: Bool
     let createdAt: String
@@ -812,7 +823,7 @@ struct SpaceInvitationModel: Codable, Equatable, Identifiable {
     let skipApproval: Bool
 
     enum CodingKeys: String, CodingKey {
-        case code, active, uses
+        case code, url, active, uses
         case createdBy = "created_by"
         case createdAt = "created_at"
         case expiresAt = "expires_at"
@@ -823,6 +834,7 @@ struct SpaceInvitationModel: Codable, Equatable, Identifiable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         code = try c.decode(String.self, forKey: .code)
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         createdBy = try c.decodeIfPresent(String.self, forKey: .createdBy) ?? ""
         active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? true
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
@@ -2255,6 +2267,7 @@ enum HostEvent: Encodable {
     case deleteChannel(spaceId: String, channelId: String)
     case createCategory(spaceId: String, name: String)
     case updateCategory(spaceId: String, categoryRkey: String, name: String)
+    case applyChannelLayout(spaceId: String, categoryOrder: [String], groups: [ChannelLayoutGroupModel])
     case deleteCategory(spaceId: String, categoryRkey: String)
     case deleteInvitation(spaceId: String, code: String)
     case kickMember(spaceId: String, did: String, reason: String?)
@@ -2302,6 +2315,8 @@ enum HostEvent: Encodable {
         case linkEmbeds = "link_embeds"
         case kind, code, reason, color, permissions, hoisted, mentionable, roles
         case categoryRkey = "category_rkey"
+        case categoryOrder = "category_order"
+        case groups
         case removeCategory = "remove_category"
         case hideMessages = "hide_messages"
         case roleRkey = "role_rkey"
@@ -2511,6 +2526,11 @@ enum HostEvent: Encodable {
             try c.encode(spaceId, forKey: .spaceId)
             try c.encode(categoryRkey, forKey: .categoryRkey)
             try c.encode(name, forKey: .name)
+        case let .applyChannelLayout(spaceId, categoryOrder, groups):
+            try c.encode("apply_channel_layout", forKey: .type)
+            try c.encode(spaceId, forKey: .spaceId)
+            try c.encode(categoryOrder, forKey: .categoryOrder)
+            try c.encode(groups, forKey: .groups)
         case let .deleteCategory(spaceId, categoryRkey):
             try c.encode("delete_category", forKey: .type)
             try c.encode(spaceId, forKey: .spaceId)

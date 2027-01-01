@@ -1,14 +1,21 @@
 package dev.cola.mobile
 
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,14 +29,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,40 +50,105 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
-private val ADMIN_PERMISSIONS = listOf(
-    "community.admin" to "Administrator",
-    "community.manage" to "Manage space",
-    "channel.create" to "Create channels",
-    "channel.update" to "Edit channels",
-    "channel.delete" to "Delete channels",
-    "category.create" to "Create categories",
-    "category.update" to "Edit categories",
-    "category.delete" to "Delete categories",
-    "invitation.create" to "Create invites",
-    "invitation.delete" to "Revoke invites",
-    "member.kick" to "Kick members",
-    "member.ban" to "Ban members",
-    "member.unban" to "Unban members",
-    "moderation.viewLog" to "View mod log",
-    "role.manage" to "Manage roles",
-    "approval.manage" to "Manage join requests",
+private sealed interface AdminRoute {
+    data object Hub : AdminRoute
+    data object Settings : AdminRoute
+    data object Invites : AdminRoute
+    data object Channels : AdminRoute
+    data object Reorder : AdminRoute
+    data class ChannelEditor(val channelId: String?) : AdminRoute
+    data object Roles : AdminRoute
+    data class RoleEditor(val roleRkey: String?) : AdminRoute
+    data object Requests : AdminRoute
+    data object Bans : AdminRoute
+    data object ModLog : AdminRoute
+}
+
+private enum class ReorderMode(val label: String) {
+    Channels("Channels"),
+    Categories("Categories"),
+}
+
+private data class AdminConfirm(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val onConfirm: () -> Unit,
+)
+
+private data class AdminTextPrompt(
+    val title: String,
+    val label: String,
+    val confirmLabel: String,
+    val initialText: String,
+    val onSubmit: (String) -> Unit,
+)
+
+private data class AdminPermissionGroup(
+    val title: String,
+    val permissions: List<Pair<String, String>>,
+)
+
+private val ADMIN_PERMISSION_GROUPS = listOf(
+    AdminPermissionGroup(
+        title = "General",
+        permissions = listOf(
+            "community.admin" to "Administrator",
+            "community.manage" to "Manage space",
+        ),
+    ),
+    AdminPermissionGroup(
+        title = "Channels",
+        permissions = listOf(
+            "channel.create" to "Create channels",
+            "channel.update" to "Edit channels",
+            "channel.delete" to "Delete channels",
+        ),
+    ),
+    AdminPermissionGroup(
+        title = "Categories",
+        permissions = listOf(
+            "category.create" to "Create categories",
+            "category.update" to "Edit categories",
+            "category.delete" to "Delete categories",
+        ),
+    ),
+    AdminPermissionGroup(
+        title = "Invites",
+        permissions = listOf(
+            "invitation.create" to "Create invites",
+            "invitation.delete" to "Revoke invites",
+        ),
+    ),
+    AdminPermissionGroup(
+        title = "Members",
+        permissions = listOf(
+            "member.kick" to "Kick members",
+            "member.ban" to "Ban members",
+            "member.unban" to "Unban members",
+            "approval.manage" to "Manage join requests",
+        ),
+    ),
+    AdminPermissionGroup(
+        title = "Moderation",
+        permissions = listOf(
+            "moderation.viewLog" to "View mod log",
+            "role.manage" to "Manage roles",
+        ),
+    ),
 )
 
 private val ROLE_COLOR_SWATCHES = listOf(
     "#5865F2", "#23A55A", "#F59E0B", "#E91E63", "#00A8FC", "#9B59B6", "#ED4245",
 )
-
-private enum class SpaceAdminTab(val title: String) {
-    Settings("Settings"),
-    Channels("Channels"),
-    Roles("Roles"),
-    Moderation("Moderation"),
-}
 
 @Composable
 fun SpaceAdminSheetContent(
@@ -83,314 +158,425 @@ fun SpaceAdminSheetContent(
     modifier: Modifier = Modifier,
 ) {
     val perms = payload.permissions
-    val availableTabs = remember(perms) {
-        buildList {
-            if (perms.canManageSpace || perms.canManageInvites) add(SpaceAdminTab.Settings)
-            if (perms.canCreateChannel || perms.canUpdateChannel || perms.canDeleteChannel || perms.canManageCategories) {
-                add(SpaceAdminTab.Channels)
-            }
-            if (perms.canManageRoles) add(SpaceAdminTab.Roles)
-            if (perms.canManageApplications || perms.canBan || perms.canUnban || perms.canViewModLog) {
-                add(SpaceAdminTab.Moderation)
-            }
-            if (isEmpty()) add(SpaceAdminTab.Settings)
+    var stack by remember(payload.spaceId) { mutableStateOf(listOf<AdminRoute>(AdminRoute.Hub)) }
+    var isForward by remember { mutableStateOf(true) }
+    var pendingConfirm by remember { mutableStateOf<AdminConfirm?>(null) }
+    var textPrompt by remember { mutableStateOf<AdminTextPrompt?>(null) }
+    var promptText by remember { mutableStateOf("") }
+
+    var inviteRequestCount by remember(payload.spaceId) { mutableStateOf<Int?>(null) }
+    var inviteCopied by remember(payload.spaceId) { mutableStateOf(false) }
+
+    LaunchedEffect(payload.invitations.size) {
+        val requested = inviteRequestCount
+        if (requested != null && payload.invitations.size > requested) {
+            inviteRequestCount = null
+            inviteCopied = true
         }
     }
-    var selectedTab by remember(payload.spaceId) { mutableStateOf(availableTabs.first()) }
-    LaunchedEffect(availableTabs) {
-        if (selectedTab !in availableTabs) selectedTab = availableTabs.first()
+    LaunchedEffect(payload.error) {
+        if (!payload.error.isNullOrBlank()) {
+            inviteRequestCount = null
+        }
+    }
+    LaunchedEffect(inviteCopied) {
+        if (inviteCopied) {
+            delay(1500)
+            inviteCopied = false
+        }
     }
 
-    var draftName by remember(payload.spaceId, payload.name) { mutableStateOf(payload.name) }
-    var draftDesc by remember(payload.spaceId, payload.description) { mutableStateOf(payload.description) }
-    var draftApproval by remember(payload.spaceId, payload.requiresApprovalToJoin) {
-        mutableStateOf(payload.requiresApprovalToJoin)
+    fun push(route: AdminRoute) {
+        isForward = true
+        stack = stack + route
     }
-    var draftEmbeds by remember(payload.spaceId, payload.linkEmbeds) { mutableStateOf(payload.linkEmbeds) }
 
-    var newCategoryName by remember { mutableStateOf("") }
-    var renamingCategory by remember { mutableStateOf<SpaceCategoryModel?>(null) }
-    var renamingCategoryName by remember { mutableStateOf("") }
+    fun pop() {
+        if (stack.size > 1) {
+            isForward = false
+            stack = stack.dropLast(1)
+        }
+    }
 
-    var showChannelDialog by remember { mutableStateOf(false) }
-    var editingChannel by remember { mutableStateOf<ChannelSummaryModel?>(null) }
-    var chName by remember { mutableStateOf("") }
-    var chTopic by remember { mutableStateOf("") }
-    var chKind by remember { mutableStateOf("text") }
-    var chCategory by remember { mutableStateOf("") }
+    BackHandler(enabled = stack.size > 1) { pop() }
 
-    var showRoleDialog by remember { mutableStateOf(false) }
-    var editingRole by remember { mutableStateOf<SpaceRoleModel?>(null) }
-    var roleName by remember { mutableStateOf("") }
-    var roleColor by remember { mutableStateOf("#5865F2") }
-    var roleHoisted by remember { mutableStateOf(false) }
-    var roleMentionable by remember { mutableStateOf(false) }
-    var rolePerms by remember { mutableStateOf(setOf<String>()) }
-
-    renamingCategory?.let { cat ->
+    pendingConfirm?.let { confirm ->
         AlertDialog(
-            onDismissRequest = { renamingCategory = null },
-            title = { Text("Rename category") },
+            onDismissRequest = { pendingConfirm = null },
+            title = { Text(confirm.title) },
+            text = { Text(confirm.message) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingConfirm = null
+                        confirm.onConfirm()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text(confirm.confirmLabel)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingConfirm = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    textPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { textPrompt = null },
+            title = { Text(prompt.title) },
             text = {
                 OutlinedTextField(
-                    value = renamingCategoryName,
-                    onValueChange = { renamingCategoryName = it },
-                    label = { Text("Name") },
+                    value = promptText,
+                    onValueChange = { promptText = it },
+                    label = { Text(prompt.label) },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
                 TextButton(
+                    enabled = promptText.trim().isNotEmpty(),
                     onClick = {
-                        val trimmed = renamingCategoryName.trim()
+                        val trimmed = promptText.trim()
+                        textPrompt = null
                         if (trimmed.isNotEmpty()) {
-                            onEvent(HostEvent.UpdateCategory(payload.spaceId, cat.rkey, trimmed))
+                            prompt.onSubmit(trimmed)
                         }
-                        renamingCategory = null
                     },
-                ) { Text("Save") }
+                ) {
+                    Text(prompt.confirmLabel)
+                }
             },
             dismissButton = {
-                TextButton(onClick = { renamingCategory = null }) { Text("Cancel") }
+                TextButton(onClick = { textPrompt = null }) {
+                    Text("Cancel")
+                }
             },
         )
     }
 
-    if (showChannelDialog) {
-        AlertDialog(
-            onDismissRequest = { showChannelDialog = false },
-            title = { Text(if (editingChannel == null) "New channel" else "Edit channel") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                ) {
-                    OutlinedTextField(
-                        value = chName,
-                        onValueChange = { chName = it },
-                        label = { Text("Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+    val current = stack.last()
+    val pendingApplications = remember(payload.applications) {
+        payload.applications.filter { !it.dismissed }
+    }
+    val activeInvitesCount = remember(payload.invitations) {
+        payload.invitations.count { it.active }
+    }
+
+    // Hoisted settings draft so Save button can live in the shared header.
+    var settingsName by remember(payload.spaceId, payload.name) { mutableStateOf(payload.name) }
+    var settingsDesc by remember(payload.spaceId, payload.description) { mutableStateOf(payload.description) }
+    var settingsApproval by remember(payload.spaceId, payload.requiresApprovalToJoin) {
+        mutableStateOf(payload.requiresApprovalToJoin)
+    }
+    var settingsEmbeds by remember(payload.spaceId, payload.linkEmbeds) { mutableStateOf(payload.linkEmbeds) }
+    val settingsDirty = settingsName != payload.name ||
+        settingsDesc != payload.description ||
+        settingsApproval != payload.requiresApprovalToJoin ||
+        settingsEmbeds != payload.linkEmbeds
+
+    // Hoisted editor drafts keyed by active route so Save button lives in the header.
+    val chRoute = current as? AdminRoute.ChannelEditor
+    val editingChannel = chRoute?.channelId?.let { id -> payload.channels.firstOrNull { it.id == id } }
+    var chName by remember(chRoute) { mutableStateOf(editingChannel?.name ?: "") }
+    var chTopic by remember(chRoute) { mutableStateOf(editingChannel?.topic ?: "") }
+    var chKind by remember(chRoute) {
+        mutableStateOf(if (editingChannel?.kind == ChannelKindModel.VOICE) "voice" else "text")
+    }
+    var chCategory by remember(chRoute) { mutableStateOf(editingChannel?.categoryId ?: "") }
+    val chCanSave = chName.trim().isNotEmpty() && (
+        editingChannel == null ||
+            chName.trim() != editingChannel.name ||
+            chTopic.trim() != editingChannel.topic.trim() ||
+            chCategory != (editingChannel.categoryId ?: "")
+        )
+
+    val roleRoute = current as? AdminRoute.RoleEditor
+    val editingRole = roleRoute?.roleRkey?.let { rkey -> payload.roles.firstOrNull { it.rkey == rkey } }
+    val roleProtected = editingRole?.protected == true
+    var roleName by remember(roleRoute) { mutableStateOf(editingRole?.name ?: "") }
+    var roleColor by remember(roleRoute) { mutableStateOf(editingRole?.color ?: "#5865F2") }
+    var roleHoisted by remember(roleRoute) { mutableStateOf(editingRole?.hoisted ?: false) }
+    var roleMentionable by remember(roleRoute) { mutableStateOf(editingRole?.mentionable ?: false) }
+    var rolePerms by remember(roleRoute) { mutableStateOf(editingRole?.permissions?.toSet() ?: emptySet()) }
+    val roleCanSave = !roleProtected && roleName.trim().isNotEmpty()
+
+    // Hoisted reorder draft keyed on entering the Reorder route.
+    val reorderRoute = current as? AdminRoute.Reorder
+    var reorderMode by remember(reorderRoute) {
+        mutableStateOf(if (perms.canUpdateChannel) ReorderMode.Channels else ReorderMode.Categories)
+    }
+    var reorderRows by remember(reorderRoute) {
+        mutableStateOf(buildLayoutRows(payload.categories, payload.channels))
+    }
+    var reorderCategories by remember(reorderRoute) { mutableStateOf(payload.categories) }
+    val initialReorderGroups = remember(reorderRoute) {
+        layoutGroupsFromRows(buildLayoutRows(payload.categories, payload.channels))
+    }
+    val initialCategoryOrder = remember(reorderRoute) {
+        payload.categories.map { it.rkey }
+    }
+    val reorderDirty = layoutGroupsFromRows(reorderRows) != initialReorderGroups ||
+        reorderCategories.map { it.rkey } != initialCategoryOrder
+
+    val pageTitle = when (current) {
+        AdminRoute.Hub -> "Manage space"
+        AdminRoute.Settings -> "Settings"
+        AdminRoute.Invites -> "Invites"
+        AdminRoute.Channels -> "Channels"
+        AdminRoute.Reorder -> "Reorder"
+        is AdminRoute.ChannelEditor -> if (editingChannel == null) "New channel" else "Edit channel"
+        AdminRoute.Roles -> "Roles"
+        is AdminRoute.RoleEditor -> when {
+            editingRole == null -> "New role"
+            roleProtected -> editingRole.name
+            else -> "Edit role"
+        }
+        AdminRoute.Requests -> "Join requests"
+        AdminRoute.Bans -> "Bans"
+        AdminRoute.ModLog -> "Mod log"
+    }
+
+    var showChannelAddMenu by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        ) {
+            if (stack.size > 1) {
+                IconButton(onClick = { pop() }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_phosphor_caret_left),
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp),
                     )
-                    OutlinedTextField(
-                        value = chTopic,
-                        onValueChange = { chTopic = it },
-                        label = { Text("Topic (optional)") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (editingChannel == null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = chKind == "text",
-                                onClick = { chKind = "text" },
-                                label = { Text("Text") },
-                            )
-                            FilterChip(
-                                selected = chKind == "voice",
-                                onClick = { chKind = "voice" },
-                                label = { Text("Voice") },
-                            )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+
+            Text(
+                text = pageTitle,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+
+            if (payload.isLoading || payload.isBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+
+            when (current) {
+                AdminRoute.Settings -> {
+                    if (settingsDirty) {
+                        TextButton(
+                            enabled = !payload.isBusy,
+                            onClick = {
+                                onEvent(
+                                    HostEvent.UpdateSpaceSettings(
+                                        spaceId = payload.spaceId,
+                                        name = settingsName,
+                                        description = settingsDesc,
+                                        requiresApprovalToJoin = settingsApproval,
+                                        linkEmbeds = settingsEmbeds,
+                                    ),
+                                )
+                            },
+                        ) {
+                            Text("Save", fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    Text("Category", style = MaterialTheme.typography.labelMedium)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FilterChip(
-                            selected = chCategory.isEmpty(),
-                            onClick = { chCategory = "" },
-                            label = { Text("None") },
-                        )
-                        payload.categories.forEach { cat ->
-                            FilterChip(
-                                selected = chCategory == cat.rkey,
-                                onClick = { chCategory = cat.rkey },
-                                label = { Text(cat.name) },
+                }
+                AdminRoute.Invites -> {
+                    if (perms.canManageInvites) {
+                        IconButton(
+                            enabled = !payload.isBusy,
+                            onClick = { onAction(SheetAction.CreateSpaceInvite(payload.spaceId)) },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_phosphor_plus),
+                                contentDescription = "Create invite",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = chName.trim().isNotEmpty(),
-                    onClick = {
-                        val cleanName = chName.trim()
-                        val cleanTopic = chTopic.trim()
-                        val existing = editingChannel
-                        if (existing != null) {
-                            onEvent(
-                                HostEvent.UpdateChannel(
-                                    spaceId = payload.spaceId,
-                                    channelId = existing.id,
-                                    name = cleanName,
-                                    description = cleanTopic,
-                                    categoryRkey = chCategory.ifEmpty { null },
-                                    removeCategory = chCategory.isEmpty(),
-                                ),
-                            )
-                        } else {
-                            onEvent(
-                                HostEvent.CreateChannel(
-                                    spaceId = payload.spaceId,
-                                    name = cleanName,
-                                    kind = chKind,
-                                    categoryRkey = chCategory.ifEmpty { null },
-                                    description = cleanTopic.ifEmpty { null },
-                                ),
-                            )
+                AdminRoute.Channels -> {
+                    if ((perms.canUpdateChannel || perms.canManageCategories) && payload.channels.isNotEmpty()) {
+                        TextButton(onClick = { push(AdminRoute.Reorder) }) {
+                            Text("Reorder")
                         }
-                        showChannelDialog = false
-                    },
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showChannelDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    if (showRoleDialog) {
-        AlertDialog(
-            onDismissRequest = { showRoleDialog = false },
-            title = { Text(if (editingRole == null) "New role" else "Edit role") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                ) {
-                    OutlinedTextField(
-                        value = roleName,
-                        onValueChange = { roleName = it },
-                        label = { Text("Role name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ROLE_COLOR_SWATCHES.forEach { hex ->
-                            val swatchColor = parseHexColorOrNull(hex) ?: MaterialTheme.colorScheme.primary
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .clickable { roleColor = hex }
-                                    .padding(2.dp),
-                                contentAlignment = Alignment.Center,
+                    }
+                    if (perms.canCreateChannel || perms.canManageCategories) {
+                        Box {
+                            IconButton(onClick = { showChannelAddMenu = true }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_phosphor_plus),
+                                    contentDescription = "Add",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showChannelAddMenu,
+                                onDismissRequest = { showChannelAddMenu = false },
                             ) {
-                                if (roleColor == hex) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White),
+                                if (perms.canCreateChannel) {
+                                    DropdownMenuItem(
+                                        text = { Text("New channel") },
+                                        onClick = {
+                                            showChannelAddMenu = false
+                                            push(AdminRoute.ChannelEditor(null))
+                                        },
+                                    )
+                                }
+                                if (perms.canManageCategories) {
+                                    DropdownMenuItem(
+                                        text = { Text("New category") },
+                                        onClick = {
+                                            showChannelAddMenu = false
+                                            promptText = ""
+                                            textPrompt = AdminTextPrompt(
+                                                title = "New category",
+                                                label = "Category name",
+                                                confirmLabel = "Create",
+                                                initialText = "",
+                                            ) { newName ->
+                                                onEvent(HostEvent.CreateCategory(payload.spaceId, newName))
+                                            }
+                                        },
                                     )
                                 }
                             }
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                }
+                AdminRoute.Reorder -> {
+                    TextButton(
+                        enabled = reorderDirty && !payload.isBusy,
+                        onClick = {
+                            val outGroups = if (perms.canUpdateChannel) {
+                                layoutGroupsFromRows(reorderRows)
+                            } else {
+                                initialReorderGroups
+                            }
+                            val outCats = if (perms.canManageCategories) {
+                                reorderCategories.map { it.rkey }
+                            } else {
+                                initialCategoryOrder
+                            }
+                            onEvent(
+                                HostEvent.ApplyChannelLayout(
+                                    spaceId = payload.spaceId,
+                                    categoryOrder = outCats,
+                                    groups = outGroups,
+                                ),
+                            )
+                            pop()
+                        },
                     ) {
-                        Text("Display separately")
-                        Switch(checked = roleHoisted, onCheckedChange = { roleHoisted = it })
+                        Text("Save", fontWeight = FontWeight.SemiBold)
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                }
+                is AdminRoute.ChannelEditor -> {
+                    TextButton(
+                        enabled = chCanSave && !payload.isBusy,
+                        onClick = {
+                            val cleanName = chName.trim()
+                            val cleanTopic = chTopic.trim()
+                            if (editingChannel != null) {
+                                onEvent(
+                                    HostEvent.UpdateChannel(
+                                        spaceId = payload.spaceId,
+                                        channelId = editingChannel.id,
+                                        name = cleanName,
+                                        description = cleanTopic,
+                                        categoryRkey = chCategory.ifEmpty { null },
+                                        removeCategory = chCategory.isEmpty(),
+                                    ),
+                                )
+                            } else {
+                                onEvent(
+                                    HostEvent.CreateChannel(
+                                        spaceId = payload.spaceId,
+                                        name = cleanName,
+                                        kind = chKind,
+                                        categoryRkey = chCategory.ifEmpty { null },
+                                        description = cleanTopic.ifEmpty { null },
+                                    ),
+                                )
+                            }
+                            pop()
+                        },
                     ) {
-                        Text("Allow @mentions")
-                        Switch(checked = roleMentionable, onCheckedChange = { roleMentionable = it })
+                        Text("Save", fontWeight = FontWeight.SemiBold)
                     }
-                    Text("Permissions", style = MaterialTheme.typography.titleSmall)
-                    ADMIN_PERMISSIONS.forEach { (key, label) ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
+                }
+                AdminRoute.Roles -> {
+                    IconButton(onClick = { push(AdminRoute.RoleEditor(null)) }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_phosphor_plus),
+                            contentDescription = "New role",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                is AdminRoute.RoleEditor -> {
+                    if (!roleProtected) {
+                        TextButton(
+                            enabled = roleCanSave && !payload.isBusy,
+                            onClick = {
+                                val cleanName = roleName.trim()
+                                if (editingRole != null) {
+                                    onEvent(
+                                        HostEvent.UpdateRole(
+                                            spaceId = payload.spaceId,
+                                            roleRkey = editingRole.rkey,
+                                            name = cleanName,
+                                            color = roleColor,
+                                            permissions = rolePerms.toList(),
+                                            hoisted = roleHoisted,
+                                            mentionable = roleMentionable,
+                                        ),
+                                    )
+                                } else {
+                                    onEvent(
+                                        HostEvent.CreateRole(
+                                            spaceId = payload.spaceId,
+                                            name = cleanName,
+                                            color = roleColor,
+                                            permissions = rolePerms.toList(),
+                                            hoisted = roleHoisted,
+                                            mentionable = roleMentionable,
+                                        ),
+                                    )
+                                }
+                                pop()
+                            },
                         ) {
-                            Text(label, style = MaterialTheme.typography.bodySmall)
-                            Switch(
-                                checked = key in rolePerms,
-                                onCheckedChange = { on ->
-                                    rolePerms = if (on) rolePerms + key else rolePerms - key
-                                },
-                            )
+                            Text("Save", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = roleName.trim().isNotEmpty(),
-                    onClick = {
-                        val existing = editingRole
-                        if (existing != null) {
-                            onEvent(
-                                HostEvent.UpdateRole(
-                                    spaceId = payload.spaceId,
-                                    roleRkey = existing.rkey,
-                                    name = roleName.trim(),
-                                    color = roleColor,
-                                    permissions = rolePerms.toList(),
-                                    hoisted = roleHoisted,
-                                    mentionable = roleMentionable,
-                                ),
-                            )
-                        } else {
-                            onEvent(
-                                HostEvent.CreateRole(
-                                    spaceId = payload.spaceId,
-                                    name = roleName.trim(),
-                                    color = roleColor,
-                                    permissions = rolePerms.toList(),
-                                    hoisted = roleHoisted,
-                                    mentionable = roleMentionable,
-                                ),
-                            )
-                        }
-                        showRoleDialog = false
-                    },
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRoleDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "Manage Space",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            if (payload.isLoading || payload.isBusy) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            }
-        }
-
-        if (availableTabs.size > 1) {
-            ScrollableTabRow(
-                selectedTabIndex = availableTabs.indexOf(selectedTab).coerceAtLeast(0),
-                edgePadding = 0.dp,
-            ) {
-                availableTabs.forEach { tab ->
-                    Tab(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        text = { Text(tab.title) },
-                    )
-                }
+                else -> Unit
             }
         }
 
@@ -398,7 +584,9 @@ fun SpaceAdminSheetContent(
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
             ) {
                 Text(
                     text = payload.error,
@@ -409,336 +597,936 @@ fun SpaceAdminSheetContent(
             }
         }
 
-        Column(
+        AnimatedContent(
+            targetState = current,
+            transitionSpec = {
+                val dir = if (isForward) 1 else -1
+                (slideInHorizontally { it * dir / 3 } + fadeIn()) togetherWith
+                    (slideOutHorizontally { -it * dir / 3 } + fadeOut())
+            },
+            label = "admin_page",
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            when (selectedTab) {
-                SpaceAdminTab.Settings -> {
-                    if (perms.canManageSpace) {
-                        Text("Space settings", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                .weight(1f),
+        ) { route ->
+            AdminScrollPage {
+                when (route) {
+                    AdminRoute.Hub -> {
+                        Text(
+                            text = payload.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        val showInviteTile = perms.canManageInvites
+                        val showRequestsTile = perms.canManageApplications && pendingApplications.isNotEmpty()
+                        if (showInviteTile || showRequestsTile) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (showInviteTile) {
+                                    SheetActionTile(
+                                        iconRes = if (inviteCopied) R.drawable.ic_phosphor_check else R.drawable.ic_phosphor_plus,
+                                        title = if (inviteCopied) "Copied" else "Invite",
+                                        isActive = inviteCopied,
+                                        isLoading = inviteRequestCount != null && payload.isBusy,
+                                        enabled = !payload.isBusy,
+                                        onClick = {
+                                            inviteRequestCount = payload.invitations.size
+                                            onAction(SheetAction.CreateSpaceInvite(payload.spaceId))
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (showRequestsTile) {
+                                    val count = pendingApplications.size
+                                    SheetActionTile(
+                                        iconRes = R.drawable.ic_phosphor_user_plus,
+                                        title = if (count == 1) "1 request" else "$count requests",
+                                        onClick = { push(AdminRoute.Requests) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+
+                        if (perms.canManageSpace || perms.canManageInvites) {
+                            SheetSectionHeader("Space")
+                            SheetGroup {
+                                if (perms.canManageSpace) {
+                                    SheetNavRow(
+                                        iconRes = R.drawable.ic_phosphor_gear_six,
+                                        title = "Settings",
+                                        onClick = { push(AdminRoute.Settings) },
+                                    )
+                                    if (perms.canManageInvites) SheetRowDivider()
+                                }
+                                if (perms.canManageInvites) {
+                                    SheetNavRow(
+                                        iconRes = R.drawable.ic_phosphor_link,
+                                        title = "Invites",
+                                        value = "$activeInvitesCount",
+                                        onClick = { push(AdminRoute.Invites) },
+                                    )
+                                }
+                            }
+                        }
+
+                        val canChannels = perms.canCreateChannel || perms.canUpdateChannel ||
+                            perms.canDeleteChannel || perms.canManageCategories
+                        if (canChannels || perms.canManageRoles) {
+                            SheetSectionHeader("Structure")
+                            SheetGroup {
+                                if (canChannels) {
+                                    SheetNavRow(
+                                        iconRes = R.drawable.ic_phosphor_hash,
+                                        title = "Channels & categories",
+                                        value = "${payload.channels.size}",
+                                        onClick = { push(AdminRoute.Channels) },
+                                    )
+                                    if (perms.canManageRoles) SheetRowDivider()
+                                }
+                                if (perms.canManageRoles) {
+                                    SheetNavRow(
+                                        iconRes = R.drawable.ic_phosphor_shield,
+                                        title = "Roles",
+                                        value = "${payload.roles.size}",
+                                        onClick = { push(AdminRoute.Roles) },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (perms.canManageApplications || perms.canBan || perms.canUnban || perms.canViewModLog) {
+                            SheetSectionHeader("Moderation")
+                            SheetGroup {
+                                if (perms.canManageApplications) {
+                                    SheetNavRow(
+                                        iconRes = R.drawable.ic_phosphor_user_plus,
+                                        title = "Join requests",
+                                        value = "${pendingApplications.size}",
+                                        onClick = { push(AdminRoute.Requests) },
+                                    )
+                                    if (perms.canBan || perms.canUnban || perms.canViewModLog) SheetRowDivider()
+                                }
+                                if (perms.canBan || perms.canUnban) {
+                                    SheetNavRow(
+                                        iconRes = R.drawable.ic_phosphor_prohibit,
+                                        title = "Bans",
+                                        value = "${payload.bans.size}",
+                                        onClick = { push(AdminRoute.Bans) },
+                                    )
+                                    if (perms.canViewModLog) SheetRowDivider()
+                                }
+                                if (perms.canViewModLog) {
+                                    SheetNavRow(
+                                        iconRes = R.drawable.ic_phosphor_scroll,
+                                        title = "Mod log",
+                                        onClick = { push(AdminRoute.ModLog) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AdminRoute.Settings -> {
+                        AdminFieldLabel("Name")
                         OutlinedTextField(
-                            value = draftName,
-                            onValueChange = { draftName = it },
-                            label = { Text("Name") },
+                            value = settingsName,
+                            onValueChange = { settingsName = it },
+                            placeholder = { Text("Space name") },
                             singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        AdminFieldLabel("Description")
                         OutlinedTextField(
-                            value = draftDesc,
-                            onValueChange = { draftDesc = it },
-                            label = { Text("Description") },
+                            value = settingsDesc,
+                            onValueChange = { settingsDesc = it },
+                            placeholder = { Text("Describe your space") },
+                            minLines = 3,
+                            maxLines = 6,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Require approval to join")
-                            Switch(checked = draftApproval, onCheckedChange = { draftApproval = it })
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Link embeds")
-                            Switch(checked = draftEmbeds, onCheckedChange = { draftEmbeds = it })
-                        }
-                        Button(
-                            onClick = {
-                                onEvent(
-                                    HostEvent.UpdateSpaceSettings(
-                                        spaceId = payload.spaceId,
-                                        name = draftName,
-                                        description = draftDesc,
-                                        requiresApprovalToJoin = draftApproval,
-                                        linkEmbeds = draftEmbeds,
-                                    ),
-                                )
-                            },
-                            enabled = !payload.isBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Save settings")
+                        SheetSectionHeader("Options")
+                        SheetGroup {
+                            SheetToggleRow(
+                                title = "Require approval to join",
+                                checked = settingsApproval,
+                                onCheckedChange = { settingsApproval = it },
+                            )
+                            SheetRowDivider()
+                            SheetToggleRow(
+                                title = "Link embeds",
+                                checked = settingsEmbeds,
+                                onCheckedChange = { settingsEmbeds = it },
+                            )
                         }
                     }
 
-                    if (perms.canManageInvites) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                "Invitations",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { onAction(SheetAction.CreateSpaceInvite(payload.spaceId)) }) {
-                                Text("Create invite")
-                            }
-                        }
+                    AdminRoute.Invites -> {
                         if (payload.invitations.isEmpty()) {
-                            Text("No active invitations.", style = MaterialTheme.typography.bodySmall)
+                            AdminEmptyHint("No active invitations.")
                         } else {
-                            payload.invitations.forEach { inv ->
-                                AdminCardRow {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(inv.code, fontWeight = FontWeight.Medium)
-                                        val usage = inv.maxUses?.let { "${inv.uses}/$it uses" } ?: "${inv.uses} uses"
-                                        Text(usage, style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    TextButton(onClick = { onAction(SheetAction.CopyText("https://colibri.social/invite/${inv.code}")) }) {
-                                        Text("Copy")
-                                    }
-                                    TextButton(
-                                        onClick = { onEvent(HostEvent.DeleteInvitation(payload.spaceId, inv.code)) },
-                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                    ) {
-                                        Text("Revoke")
-                                    }
+                            SheetGroup {
+                                payload.invitations.forEachIndexed { idx, inv ->
+                                    var menuOpen by remember(inv.code) { mutableStateOf(false) }
+                                    val usage = inv.maxUses?.let { "${inv.uses}/$it uses" } ?: "${inv.uses} uses"
+                                    SheetItemRow(
+                                        title = inv.code,
+                                        subtitle = usage,
+                                        onClick = {
+                                            if (inv.url.isNotEmpty()) {
+                                                onAction(SheetAction.CopyText(inv.url))
+                                            }
+                                        },
+                                        trailing = {
+                                            Box {
+                                                SheetMoreButton(onClick = { menuOpen = true })
+                                                DropdownMenu(
+                                                    expanded = menuOpen,
+                                                    onDismissRequest = { menuOpen = false },
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Copy link") },
+                                                        onClick = {
+                                                            menuOpen = false
+                                                            if (inv.url.isNotEmpty()) {
+                                                                onAction(SheetAction.CopyText(inv.url))
+                                                            }
+                                                        },
+                                                    )
+                                                    if (perms.canManageInvites) {
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Text(
+                                                                    "Revoke",
+                                                                    color = MaterialTheme.colorScheme.error,
+                                                                )
+                                                            },
+                                                            onClick = {
+                                                                menuOpen = false
+                                                                pendingConfirm = AdminConfirm(
+                                                                    title = "Revoke invite?",
+                                                                    message = "Anyone with this link won't be able to join.",
+                                                                    confirmLabel = "Revoke",
+                                                                ) {
+                                                                    onEvent(HostEvent.DeleteInvitation(payload.spaceId, inv.code))
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                    if (idx < payload.invitations.lastIndex) SheetRowDivider()
                                 }
                             }
                         }
                     }
-                }
 
-                SpaceAdminTab.Channels -> {
-                    if (perms.canManageCategories) {
-                        Text("Categories", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = newCategoryName,
-                                onValueChange = { newCategoryName = it },
-                                label = { Text("New category") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    val trimmed = newCategoryName.trim()
-                                    if (trimmed.isNotEmpty()) {
-                                        onEvent(HostEvent.CreateCategory(payload.spaceId, trimmed))
-                                        newCategoryName = ""
-                                    }
-                                },
-                            ) { Text("Add") }
+                    AdminRoute.Channels -> {
+                        val validCategoryIds = payload.categories.map { it.rkey }.toSet()
+                        val uncategorized = payload.channels.filter {
+                            it.categoryId.isNullOrEmpty() || it.categoryId !in validCategoryIds
                         }
+
+                        if (uncategorized.isNotEmpty()) {
+                            SheetSectionHeader("Uncategorized")
+                            ChannelGroupCard(
+                                channels = uncategorized,
+                                canUpdate = perms.canUpdateChannel,
+                                onEdit = { ch -> push(AdminRoute.ChannelEditor(ch.id)) },
+                            )
+                        }
+
                         payload.categories.forEach { cat ->
-                            AdminCardRow {
-                                Text(cat.name, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    renamingCategory = cat
-                                    renamingCategoryName = cat.name
-                                }) { Text("Rename") }
-                                TextButton(
-                                    onClick = { onEvent(HostEvent.DeleteCategory(payload.spaceId, cat.rkey)) },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                ) { Text("Delete") }
-                            }
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            "Channels",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (perms.canCreateChannel) {
-                            TextButton(
-                                onClick = {
-                                    editingChannel = null
-                                    chName = ""
-                                    chTopic = ""
-                                    chKind = "text"
-                                    chCategory = ""
-                                    showChannelDialog = true
-                                },
-                            ) { Text("New channel") }
-                        }
-                    }
-                    payload.channels.forEach { ch ->
-                        AdminCardRow {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(if (ch.kind == ChannelKindModel.VOICE) ch.name else "#${ch.name}", fontWeight = FontWeight.Medium)
-                                if (!ch.categoryName.isNullOrBlank()) {
-                                    Text(ch.categoryName, style = MaterialTheme.typography.labelSmall)
+                            val catChannels = payload.channels.filter { it.categoryId == cat.rkey }
+                            var catMenuOpen by remember(cat.rkey) { mutableStateOf(false) }
+                            Row(
+                                verticalAlignment = Alignment.Bottom,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                SheetSectionHeader(
+                                    title = cat.name,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (perms.canManageCategories) {
+                                    Box {
+                                        SheetMoreButton(onClick = { catMenuOpen = true })
+                                        DropdownMenu(
+                                            expanded = catMenuOpen,
+                                            onDismissRequest = { catMenuOpen = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Rename") },
+                                                onClick = {
+                                                    catMenuOpen = false
+                                                    promptText = cat.name
+                                                    textPrompt = AdminTextPrompt(
+                                                        title = "Rename category",
+                                                        label = "Category name",
+                                                        confirmLabel = "Save",
+                                                        initialText = cat.name,
+                                                    ) { newName ->
+                                                        onEvent(HostEvent.UpdateCategory(payload.spaceId, cat.rkey, newName))
+                                                    }
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        "Delete",
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    catMenuOpen = false
+                                                    pendingConfirm = AdminConfirm(
+                                                        title = "Delete category?",
+                                                        message = "Channels in it become uncategorized.",
+                                                        confirmLabel = "Delete",
+                                                    ) {
+                                                        onEvent(HostEvent.DeleteCategory(payload.spaceId, cat.rkey))
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            if (perms.canUpdateChannel) {
-                                TextButton(onClick = {
-                                    editingChannel = ch
-                                    chName = ch.name
-                                    chTopic = ch.topic
-                                    chKind = if (ch.kind == ChannelKindModel.VOICE) "voice" else "text"
-                                    chCategory = ch.categoryId ?: ""
-                                    showChannelDialog = true
-                                }) { Text("Edit") }
-                            }
-                            if (perms.canDeleteChannel) {
-                                TextButton(
-                                    onClick = { onEvent(HostEvent.DeleteChannel(payload.spaceId, ch.id)) },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                ) { Text("Delete") }
-                            }
-                        }
-                    }
-                }
-
-                SpaceAdminTab.Roles -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            "Roles",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = {
-                                editingRole = null
-                                roleName = ""
-                                roleColor = "#5865F2"
-                                roleHoisted = false
-                                roleMentionable = false
-                                rolePerms = emptySet()
-                                showRoleDialog = true
-                            },
-                        ) { Text("New role") }
-                    }
-                    payload.roles.forEach { role ->
-                        AdminCardRow {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(parseHexColorOrNull(role.color) ?: MaterialTheme.colorScheme.primary),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                val tag = when {
-                                    role.protected -> " (Protected)"
-                                    role.isDefault -> " (Default)"
-                                    else -> ""
-                                }
-                                Text("${role.name}$tag", fontWeight = FontWeight.Medium)
+                            if (catChannels.isEmpty()) {
                                 Text(
-                                    "${role.memberCount} members · ${role.permissions.size} permissions",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "No channels in this category.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                )
+                            } else {
+                                ChannelGroupCard(
+                                    channels = catChannels,
+                                    canUpdate = perms.canUpdateChannel,
+                                    onEdit = { ch -> push(AdminRoute.ChannelEditor(ch.id)) },
                                 )
                             }
-                            if (!role.protected) {
-                                TextButton(onClick = {
-                                    editingRole = role
-                                    roleName = role.name
-                                    roleColor = role.color ?: "#5865F2"
-                                    roleHoisted = role.hoisted
-                                    roleMentionable = role.mentionable
-                                    rolePerms = role.permissions.toSet()
-                                    showRoleDialog = true
-                                }) { Text("Edit") }
-                                if (!role.isDefault) {
-                                    TextButton(
-                                        onClick = { onEvent(HostEvent.DeleteRole(payload.spaceId, role.rkey)) },
-                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                    ) { Text("Delete") }
-                                }
-                            }
                         }
-                    }
-                }
 
-                SpaceAdminTab.Moderation -> {
-                    if (perms.canManageApplications) {
-                        Text("Join applications", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        if (payload.applications.isEmpty()) {
-                            Text("No pending applications.", style = MaterialTheme.typography.bodySmall)
+                        if (uncategorized.isEmpty() && payload.categories.isEmpty()) {
+                            AdminEmptyHint("No channels yet.")
+                        }
+                    }
+
+                    AdminRoute.Reorder -> {
+                        if (perms.canUpdateChannel && perms.canManageCategories) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                ReorderMode.entries.forEachIndexed { index, mode ->
+                                    SegmentedButton(
+                                        selected = reorderMode == mode,
+                                        onClick = { reorderMode = mode },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = index,
+                                            count = ReorderMode.entries.size,
+                                        ),
+                                        label = { Text(mode.label) },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Drag to reorder. Nothing changes until you save.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        if (reorderMode == ReorderMode.Channels) {
+                            ReorderableColumn(
+                                items = reorderRows,
+                                key = { it.stableKey },
+                                canDrag = { it is LayoutRow.Channel },
+                                onMove = { from, to ->
+                                    reorderRows = moveChannelLayoutRow(reorderRows, from, to)
+                                },
+                            ) { row, isDragging, handleModifier ->
+                                when (row) {
+                                    is LayoutRow.Header -> {
+                                        SheetSectionHeader(title = row.name)
+                                    }
+                                    is LayoutRow.Channel -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(
+                                                    if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh
+                                                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                                                )
+                                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(
+                                                    if (row.isVoice) R.drawable.ic_phosphor_speaker_high
+                                                    else R.drawable.ic_phosphor_hash,
+                                                ),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = row.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Box(
+                                                modifier = handleModifier
+                                                    .size(32.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_phosphor_dots_six_vertical),
+                                                    contentDescription = "Drag to reorder",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         } else {
-                            payload.applications.forEach { app ->
-                                AdminCardRow {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(app.displayName, fontWeight = FontWeight.Medium)
-                                        Text("@${app.handle} · ${app.createdAt}", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    Button(onClick = { onEvent(HostEvent.ApproveApplication(payload.spaceId, app.did)) }) {
-                                        Text("Approve")
-                                    }
-                                    TextButton(onClick = { onEvent(HostEvent.DismissApplication(payload.spaceId, app.did)) }) {
-                                        Text("Dismiss")
+                            ReorderableColumn(
+                                items = reorderCategories,
+                                key = { it.rkey },
+                                canDrag = { true },
+                                onMove = { from, to ->
+                                    reorderCategories = moveListItem(reorderCategories, from, to)
+                                },
+                            ) { cat, isDragging, handleModifier ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh
+                                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                ) {
+                                    Text(
+                                        text = cat.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Box(
+                                        modifier = handleModifier
+                                            .size(32.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_phosphor_dots_six_vertical),
+                                            contentDescription = "Drag to reorder",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                    if (perms.canBan || perms.canUnban) {
-                        Text("Bans", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+
+                    is AdminRoute.ChannelEditor -> {
+                        AdminFieldLabel("Name")
+                        OutlinedTextField(
+                            value = chName,
+                            onValueChange = { chName = it },
+                            placeholder = { Text("Channel name") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AdminFieldLabel("Topic")
+                        OutlinedTextField(
+                            value = chTopic,
+                            onValueChange = { chTopic = it },
+                            placeholder = { Text("Topic (optional)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (editingChannel == null) {
+                            AdminFieldLabel("Type")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = chKind == "text",
+                                    onClick = { chKind = "text" },
+                                    label = { Text("Text") },
+                                )
+                                FilterChip(
+                                    selected = chKind == "voice",
+                                    onClick = { chKind = "voice" },
+                                    label = { Text("Voice") },
+                                )
+                            }
+                        }
+                        SheetSectionHeader("Category")
+                        var catPickerOpen by remember { mutableStateOf(false) }
+                        val selectedCatLabel = payload.categories
+                            .firstOrNull { it.rkey == chCategory }?.name ?: "Uncategorized"
+                        SheetGroup {
+                            Box {
+                                SheetItemRow(
+                                    title = "Category",
+                                    onClick = { catPickerOpen = true },
+                                    trailing = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = selectedCatLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_phosphor_caret_right),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                    },
+                                )
+                                DropdownMenu(
+                                    expanded = catPickerOpen,
+                                    onDismissRequest = { catPickerOpen = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Uncategorized") },
+                                        onClick = {
+                                            chCategory = ""
+                                            catPickerOpen = false
+                                        },
+                                    )
+                                    payload.categories.forEach { cat ->
+                                        DropdownMenuItem(
+                                            text = { Text(cat.name) },
+                                            onClick = {
+                                                chCategory = cat.rkey
+                                                catPickerOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (editingChannel != null && perms.canDeleteChannel) {
+                            Spacer(modifier = Modifier.height(24.dp))
+                            SheetDestructiveRow(
+                                title = "Delete channel",
+                                enabled = !payload.isBusy,
+                                onClick = {
+                                    pendingConfirm = AdminConfirm(
+                                        title = "Delete #${editingChannel.name}?",
+                                        message = "Messages in this channel will be gone.",
+                                        confirmLabel = "Delete",
+                                    ) {
+                                        onEvent(HostEvent.DeleteChannel(payload.spaceId, editingChannel.id))
+                                        pop()
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    AdminRoute.Roles -> {
+                        if (payload.roles.isEmpty()) {
+                            AdminEmptyHint("No roles yet.")
+                        } else {
+                            SheetGroup {
+                                payload.roles.forEachIndexed { idx, role ->
+                                    val tag = when {
+                                        role.protected -> "Protected"
+                                        role.isDefault -> "Default"
+                                        else -> null
+                                    }
+                                    SheetItemRow(
+                                        title = role.name,
+                                        subtitle = "${role.memberCount} members · ${role.permissions.size} permissions",
+                                        tag = tag,
+                                        onClick = { push(AdminRoute.RoleEditor(role.rkey)) },
+                                        leading = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .clip(CircleShape)
+                                                    .background(parseHexColorOrNull(role.color) ?: MaterialTheme.colorScheme.primary),
+                                            )
+                                        },
+                                        trailing = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_phosphor_caret_right),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        },
+                                    )
+                                    if (idx < payload.roles.lastIndex) SheetRowDivider()
+                                }
+                            }
+                        }
+                    }
+
+                    is AdminRoute.RoleEditor -> {
+                        if (roleProtected) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                            ) {
+                                Text(
+                                    text = "This role is protected and can't be edited.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        }
+                        AdminFieldLabel("Name")
+                        OutlinedTextField(
+                            value = roleName,
+                            onValueChange = { roleName = it },
+                            enabled = !roleProtected,
+                            placeholder = { Text("Role name") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AdminFieldLabel("Color")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        ) {
+                            ROLE_COLOR_SWATCHES.forEach { hex ->
+                                val swatchColor = parseHexColorOrNull(hex) ?: MaterialTheme.colorScheme.primary
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                        .alpha(if (roleProtected) 0.5f else 1f)
+                                        .clickable(enabled = !roleProtected) { roleColor = hex },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (roleColor == hex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        SheetSectionHeader("Display")
+                        SheetGroup {
+                            SheetToggleRow(
+                                title = "Display separately",
+                                checked = roleHoisted,
+                                enabled = !roleProtected,
+                                onCheckedChange = { roleHoisted = it },
+                            )
+                            SheetRowDivider()
+                            SheetToggleRow(
+                                title = "Allow @mentions",
+                                checked = roleMentionable,
+                                enabled = !roleProtected,
+                                onCheckedChange = { roleMentionable = it },
+                            )
+                        }
+                        ADMIN_PERMISSION_GROUPS.forEach { group ->
+                            SheetSectionHeader(group.title)
+                            SheetGroup {
+                                group.permissions.forEachIndexed { idx, (key, label) ->
+                                    SheetToggleRow(
+                                        title = label,
+                                        checked = key in rolePerms,
+                                        enabled = !roleProtected,
+                                        onCheckedChange = { on ->
+                                            rolePerms = if (on) rolePerms + key else rolePerms - key
+                                        },
+                                    )
+                                    if (idx < group.permissions.lastIndex) SheetRowDivider()
+                                }
+                            }
+                        }
+                        if (editingRole != null && !editingRole.protected && !editingRole.isDefault) {
+                            Spacer(modifier = Modifier.height(24.dp))
+                            SheetDestructiveRow(
+                                title = "Delete role",
+                                enabled = !payload.isBusy,
+                                onClick = {
+                                    pendingConfirm = AdminConfirm(
+                                        title = "Delete ${editingRole.name}?",
+                                        message = "Members will lose this role and its permissions.",
+                                        confirmLabel = "Delete",
+                                    ) {
+                                        onEvent(HostEvent.DeleteRole(payload.spaceId, editingRole.rkey))
+                                        pop()
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    AdminRoute.Requests -> {
+                        if (pendingApplications.isEmpty()) {
+                            AdminEmptyHint("No pending requests.")
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                pendingApplications.forEach { app ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = app.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "@${app.handle} · ${app.createdAt}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                                    .clickable(enabled = !payload.isBusy) {
+                                                        onEvent(HostEvent.ApproveApplication(payload.spaceId, app.did))
+                                                    }
+                                                    .padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "Approve",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                                    .clickable(enabled = !payload.isBusy) {
+                                                        onEvent(HostEvent.DismissApplication(payload.spaceId, app.did))
+                                                    }
+                                                    .padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "Dismiss",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AdminRoute.Bans -> {
                         if (payload.bans.isEmpty()) {
-                            Text("No banned members.", style = MaterialTheme.typography.bodySmall)
+                            AdminEmptyHint("No banned members.")
                         } else {
-                            payload.bans.forEach { ban ->
-                                AdminCardRow {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(ban.displayName, fontWeight = FontWeight.Medium)
-                                        Text(ban.reason ?: "@${ban.handle}", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    if (perms.canUnban) {
-                                        OutlinedButton(onClick = { onEvent(HostEvent.UnbanMember(payload.spaceId, ban.did, null)) }) {
-                                            Text("Unban")
-                                        }
-                                    }
+                            SheetGroup {
+                                payload.bans.forEachIndexed { idx, ban ->
+                                    var banMenuOpen by remember(ban.did) { mutableStateOf(false) }
+                                    val subtitle = ban.reason?.takeIf { it.isNotBlank() } ?: "@${ban.handle}"
+                                    SheetItemRow(
+                                        title = ban.displayName,
+                                        subtitle = subtitle,
+                                        trailing = {
+                                            if (perms.canUnban) {
+                                                Box {
+                                                    SheetMoreButton(onClick = { banMenuOpen = true })
+                                                    DropdownMenu(
+                                                        expanded = banMenuOpen,
+                                                        onDismissRequest = { banMenuOpen = false },
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Unban") },
+                                                            onClick = {
+                                                                banMenuOpen = false
+                                                                pendingConfirm = AdminConfirm(
+                                                                    title = "Unban ${ban.displayName}?",
+                                                                    message = "They'll be able to rejoin with an invite.",
+                                                                    confirmLabel = "Unban",
+                                                                ) {
+                                                                    onEvent(HostEvent.UnbanMember(payload.spaceId, ban.did, null))
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                    if (idx < payload.bans.lastIndex) SheetRowDivider()
                                 }
                             }
                         }
                     }
-                    if (perms.canViewModLog) {
-                        Text("Moderation log", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+
+                    AdminRoute.ModLog -> {
                         if (payload.modLog.isEmpty()) {
-                            Text("No moderation entries yet.", style = MaterialTheme.typography.bodySmall)
+                            AdminEmptyHint("No moderation entries yet.")
                         } else {
-                            payload.modLog.forEach { entry ->
-                                AdminCardRow {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${entry.action.replaceFirstChar { it.uppercase() }} · ${entry.subjectName}", fontWeight = FontWeight.Medium)
-                                        if (!entry.reason.isNullOrBlank()) {
-                                            Text(entry.reason, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                        Text(entry.createdAt, style = MaterialTheme.typography.labelSmall)
+                            SheetGroup {
+                                payload.modLog.forEachIndexed { idx, entry ->
+                                    val iconRes = when (entry.action.lowercase()) {
+                                        "ban" -> R.drawable.ic_phosphor_prohibit
+                                        "unban" -> R.drawable.ic_phosphor_check
+                                        "kick" -> R.drawable.ic_phosphor_x
+                                        else -> R.drawable.ic_phosphor_scroll
                                     }
+                                    SheetItemRow(
+                                        title = "${entry.action.replaceFirstChar { it.uppercase() }} · ${entry.subjectName}",
+                                        subtitle = entry.reason?.takeIf { it.isNotBlank() },
+                                        leading = {
+                                            Box(
+                                                modifier = Modifier.width(22.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(iconRes),
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                        },
+                                        trailing = {
+                                            Text(
+                                                text = entry.createdAt,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        },
+                                    )
+                                    if (idx < payload.modLog.lastIndex) SheetRowDivider()
                                 }
                             }
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }
 
 @Composable
-private fun AdminCardRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            content = content,
-        )
+private fun AdminScrollPage(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(top = 4.dp, bottom = 24.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun AdminFieldLabel(title: String) {
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+private fun AdminEmptyHint(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 12.dp),
+    )
+}
+
+@Composable
+private fun ChannelGroupCard(
+    channels: List<ChannelSummaryModel>,
+    canUpdate: Boolean,
+    onEdit: (ChannelSummaryModel) -> Unit,
+) {
+    SheetGroup {
+        channels.forEachIndexed { idx, ch ->
+            SheetItemRow(
+                title = ch.name,
+                subtitle = ch.topic.trim().ifEmpty { null },
+                onClick = if (canUpdate) ({ onEdit(ch) }) else null,
+                leading = {
+                    Box(
+                        modifier = Modifier.width(22.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (ch.kind == ChannelKindModel.VOICE) R.drawable.ic_phosphor_speaker_high
+                                else R.drawable.ic_phosphor_hash,
+                            ),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                trailing = if (canUpdate) {
+                    {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_phosphor_caret_right),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                } else {
+                    null
+                },
+            )
+            if (idx < channels.lastIndex) SheetRowDivider()
+        }
     }
 }
