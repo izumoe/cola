@@ -1,9 +1,3 @@
-//! Single-scroll-owner virtualized feed view built on stock GPUI `ListState`.
-//!
-//! Renders flat Discord-style message rows (no card surfaces around individual posts),
-//! grouped consecutive messages, rich-text facet highlights (`StyledText` / `InteractiveText`),
-//! and clickable link embeds.
-
 use crate::theme::ColaPalette;
 use cola_core::richtext::{parse_colibri_internal_link, ColibriInternalLink};
 use cola_state::{CanvasIntent, ColaStore, MediaFormat};
@@ -14,9 +8,9 @@ use cola_ui_models::{
 use gpui::{
     canvas, div, img, list, prelude::*, px, rgb, rgba, svg, App, Context, DispatchPhase, Entity,
     FontStyle, FontWeight, HighlightStyle, Image, ImageFormat, ImageSource, InteractiveText,
-    ListAlignment, ListOffset, ListState, LongPressEvent, MouseButton,
-    MouseUpEvent, ObjectFit, RenderImage, ScrollEvent, SharedString, StrikethroughStyle,
-    StyledText, Task, TouchDragEvent, TouchPhase, UnderlineStyle, Window,
+    ListAlignment, ListOffset, ListState, LongPressEvent, MouseButton, MouseUpEvent, ObjectFit,
+    RenderImage, ScrollEvent, SharedString, StrikethroughStyle, StyledText, Task, TouchDragEvent,
+    TouchPhase, UnderlineStyle, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -539,7 +533,11 @@ impl ColaFeedView {
                                 if let Some(preview) =
                                     self.store.emoji_pack_preview(&owner_did, &pack_rkey)
                                 {
-                                    for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                                    for u in preview
+                                        .preview_urls
+                                        .into_iter()
+                                        .take(PACK_EMBED_MAX_PREVIEWS)
+                                    {
                                         invite_icon_keep.insert(u);
                                     }
                                 }
@@ -580,7 +578,11 @@ impl ColaFeedView {
                             if let Some(preview) =
                                 self.store.emoji_pack_preview(&owner_did, &pack_rkey)
                             {
-                                for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                                for u in preview
+                                    .preview_urls
+                                    .into_iter()
+                                    .take(PACK_EMBED_MAX_PREVIEWS)
+                                {
                                     invite_icon_keep.insert(u);
                                 }
                             }
@@ -591,8 +593,10 @@ impl ColaFeedView {
                     if let Some(u) = span.custom_emoji_url.as_deref() {
                         keep.insert(u);
                     }
-                    if let Some(ColibriInternalLink::Invite { code, .. }) =
-                        span.link_url.as_deref().and_then(parse_colibri_internal_link)
+                    if let Some(ColibriInternalLink::Invite { code, .. }) = span
+                        .link_url
+                        .as_deref()
+                        .and_then(parse_colibri_internal_link)
                     {
                         if let Some(u) = self
                             .store
@@ -604,12 +608,18 @@ impl ColaFeedView {
                     } else if let Some(ColibriInternalLink::EmojiPack {
                         owner_did,
                         pack_rkey,
-                    }) = span.link_url.as_deref().and_then(parse_colibri_internal_link)
+                    }) = span
+                        .link_url
+                        .as_deref()
+                        .and_then(parse_colibri_internal_link)
                     {
-                        if let Some(preview) =
-                            self.store.emoji_pack_preview(&owner_did, &pack_rkey)
+                        if let Some(preview) = self.store.emoji_pack_preview(&owner_did, &pack_rkey)
                         {
-                            for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                            for u in preview
+                                .preview_urls
+                                .into_iter()
+                                .take(PACK_EMBED_MAX_PREVIEWS)
+                            {
                                 invite_icon_keep.insert(u);
                             }
                         }
@@ -645,13 +655,17 @@ impl ColaFeedView {
                 for att in &item.attachments {
                     if att.kind == AttachmentKindModel::Image {
                         if let Some(u) = att.preview_url.as_ref().or(att.url.as_ref()) {
-                            if !self.decoded_images.contains_key(u) && !self.failed_images.contains(u) {
+                            if !self.decoded_images.contains_key(u)
+                                && !self.failed_images.contains(u)
+                            {
                                 urls.push(u.clone());
                             }
                         }
                     } else if att.kind == AttachmentKindModel::Video {
                         if let Some(u) = att.preview_url.as_ref() {
-                            if !self.decoded_images.contains_key(u) && !self.failed_images.contains(u) {
+                            if !self.decoded_images.contains_key(u)
+                                && !self.failed_images.contains(u)
+                            {
                                 urls.push(u.clone());
                             }
                         }
@@ -728,7 +742,11 @@ impl ColaFeedView {
                             .emoji_pack_preview(&owner_did, &pack_rkey)
                             .filter(|p| !p.preview_urls.is_empty())
                         {
-                            for u in preview.preview_urls.into_iter().take(PACK_EMBED_MAX_PREVIEWS) {
+                            for u in preview
+                                .preview_urls
+                                .into_iter()
+                                .take(PACK_EMBED_MAX_PREVIEWS)
+                            {
                                 if !self.decoded_images.contains_key(&u)
                                     && !self.failed_images.contains(&u)
                                 {
@@ -741,12 +759,11 @@ impl ColaFeedView {
                             }
                             let key = format!("{owner_did}/{pack_rkey}");
                             if self.requested_packs.insert(key) {
-                                self.store.dispatch_canvas_intent(
-                                    CanvasIntent::HydrateEmojiPack {
+                                self.store
+                                    .dispatch_canvas_intent(CanvasIntent::HydrateEmojiPack {
                                         owner_did,
                                         pack_rkey,
-                                    },
-                                );
+                                    });
                             }
                         }
                     }
@@ -987,8 +1004,7 @@ impl ColaFeedView {
                         .text_color(palette.text_secondary)
                         .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                             cx.stop_propagation();
-                            store_for_older
-                                .dispatch_canvas_intent(CanvasIntent::LoadOlderMessages);
+                            store_for_older.dispatch_canvas_intent(CanvasIntent::LoadOlderMessages);
                         })
                         .child(label),
                 ),
@@ -1026,7 +1042,9 @@ impl ColaFeedView {
     ) -> gpui::AnyElement {
         let segments = crate::emoji::split_text_and_unicode_emojis(text);
         let has_raster = segments.iter().any(|seg| match seg {
-            crate::emoji::EmojiSegment::Emoji(g) => crate::emoji::rasterize_unicode_emoji(g).is_some(),
+            crate::emoji::EmojiSegment::Emoji(g) => {
+                crate::emoji::rasterize_unicode_emoji(g).is_some()
+            }
             crate::emoji::EmojiSegment::Text(_) => false,
         });
 
@@ -1050,7 +1068,9 @@ impl ColaFeedView {
             if let Some(bg) = bg_color {
                 el = el.bg(bg);
             }
-            return el.child(SharedString::from(text.to_string())).into_any_element();
+            return el
+                .child(SharedString::from(text.to_string()))
+                .into_any_element();
         }
 
         let mut row = div()
@@ -1229,8 +1249,7 @@ impl ColaFeedView {
         }
 
         let text_len = text.len();
-        let mut highlights: Vec<(Range<usize>, HighlightStyle)> =
-            Vec::with_capacity(spans.len());
+        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(spans.len());
         let mut link_ranges: Vec<Range<usize>> = Vec::new();
         let mut link_urls: Vec<String> = Vec::new();
         let mut last_end = 0usize;
@@ -1626,7 +1645,11 @@ impl ColaFeedView {
                 .gap(px(6.0));
             for (idx, entry) in jumbo_entries.into_iter().enumerate() {
                 match entry {
-                    JumboEntry::Custom { span, img: rimg, raw } => {
+                    JumboEntry::Custom {
+                        span,
+                        img: rimg,
+                        raw,
+                    } => {
                         row = row.child(self.render_clickable_custom_emoji(
                             format!("jumbo-ce-{}-{}", item.id, idx),
                             span,
@@ -1708,9 +1731,7 @@ impl ColaFeedView {
                 .filter_map(|s| {
                     let start = s.byte_start.max(line_start);
                     let end = s.byte_end.min(line_end);
-                    if start >= end
-                        || !body.is_char_boundary(start)
-                        || !body.is_char_boundary(end)
+                    if start >= end || !body.is_char_boundary(start) || !body.is_char_boundary(end)
                     {
                         return None;
                     }
@@ -1721,13 +1742,16 @@ impl ColaFeedView {
                 })
                 .collect();
 
-            let inside_code_block_span = item.rich_spans.iter().find(|s| {
-                s.code_block && s.byte_start <= line_start && s.byte_end >= line_end
-            });
+            let inside_code_block_span = item
+                .rich_spans
+                .iter()
+                .find(|s| s.code_block && s.byte_start <= line_start && s.byte_end >= line_end);
             let is_code_block = (!line_spans.is_empty()
                 && line_spans.iter().all(|s| s.code_block)
                 && line_spans.first().is_some_and(|s| s.byte_start == 0)
-                && line_spans.last().is_some_and(|s| s.byte_end == raw_line_text.len()))
+                && line_spans
+                    .last()
+                    .is_some_and(|s| s.byte_end == raw_line_text.len()))
                 || (raw_line_text.is_empty() && inside_code_block_span.is_some());
             let code_lang = if is_code_block {
                 line_spans
@@ -1873,8 +1897,7 @@ impl ColaFeedView {
                         ));
                         seg_ix += 1;
                     } else if span.spoiler {
-                        let spoiler_key =
-                            format!("sp:{}:{}:{}", item.id, line_ix, span.byte_start);
+                        let spoiler_key = format!("sp:{}:{}:{}", item.id, line_ix, span.byte_start);
                         let revealed = self.revealed_spoilers.contains(&spoiler_key);
                         let mut sp_el = div()
                             .id(SharedString::from(format!(
@@ -1938,8 +1961,7 @@ impl ColaFeedView {
                             view_entity,
                         ));
                         ce_ix += 1;
-                    } else if span.link_url.is_none()
-                        && Self::line_has_raster_unicode_emoji(slice)
+                    } else if span.link_url.is_none() && Self::line_has_raster_unicode_emoji(slice)
                     {
                         let fg = if span.mention_kind.is_some() {
                             palette.mention_text
@@ -2195,7 +2217,12 @@ impl ColaFeedView {
 
         let mut candidate_urls: Vec<&str> = Vec::new();
         for span in &item.rich_spans {
-            if let Some(u) = span.link_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(u) = span
+                .link_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 candidate_urls.push(u);
             }
         }
@@ -2364,7 +2391,10 @@ impl ColaFeedView {
                     };
 
                     div()
-                        .id(SharedString::from(format!("colibri-invite-{}-{}", item.id, idx)))
+                        .id(SharedString::from(format!(
+                            "colibri-invite-{}-{}",
+                            item.id, idx
+                        )))
                         .mt(px(4.0))
                         .w_full()
                         .max_w(px(320.0))
@@ -2485,7 +2515,10 @@ impl ColaFeedView {
                     };
 
                     let mut pack_card = div()
-                        .id(SharedString::from(format!("colibri-pack-{}-{}", item.id, idx)))
+                        .id(SharedString::from(format!(
+                            "colibri-pack-{}-{}",
+                            item.id, idx
+                        )))
                         .mt(px(4.0))
                         .w_full()
                         .max_w(px(320.0))
@@ -2674,12 +2707,7 @@ impl ColaFeedView {
             }
         };
 
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.0))
-            .flex_1()
-            .min_w(px(0.0));
+        let mut content = div().flex().flex_col().gap(px(3.0)).flex_1().min_w(px(0.0));
 
         if !grouped {
             let mut author_name_el = div()
@@ -2692,9 +2720,8 @@ impl ColaFeedView {
                 let store_for_name = Arc::clone(&self.store);
                 let view_for_name = view_entity.clone();
                 let did_for_name = item.author.did.clone();
-                author_name_el = author_name_el.on_mouse_down(
-                    MouseButton::Left,
-                    move |_ev, _win, cx| {
+                author_name_el =
+                    author_name_el.on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
                         cx.stop_propagation();
                         view_for_name.update(cx, |view, cx| {
                             view.clear_pressed_message(cx);
@@ -2702,8 +2729,7 @@ impl ColaFeedView {
                         store_for_name.dispatch_canvas_intent(CanvasIntent::TapAuthor {
                             did: did_for_name.clone(),
                         });
-                    },
-                );
+                    });
             }
 
             let mut author_line = div()
@@ -3254,12 +3280,7 @@ impl ColaFeedView {
                 {
                     continue;
                 }
-                let mut inner = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
-                    .flex_1()
-                    .min_w(px(0.0));
+                let mut inner = div().flex().flex_col().gap(px(3.0)).flex_1().min_w(px(0.0));
 
                 if att.kind == AttachmentKindModel::Link {
                     let author_name = att
@@ -3278,12 +3299,8 @@ impl ColaFeedView {
                         .and_then(|u| self.decoded_images.get(u));
 
                     if author_name.is_some() || site_name.is_some() || avatar_img.is_some() {
-                        let mut meta_row = div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .w_full();
+                        let mut meta_row =
+                            div().flex().flex_row().items_center().gap(px(6.0)).w_full();
                         if let Some(render_img) = avatar_img {
                             meta_row = meta_row.child(
                                 img(ImageSource::Render(Arc::clone(render_img)))
@@ -3340,9 +3357,7 @@ impl ColaFeedView {
                     }
 
                     let sub = att.subtitle.trim();
-                    if !sub.is_empty()
-                        && site_name.is_none_or(|sn| !sn.eq_ignore_ascii_case(sub))
-                    {
+                    if !sub.is_empty() && site_name.is_none_or(|sn| !sn.eq_ignore_ascii_case(sub)) {
                         let capped: String = if sub.chars().count() > 280 {
                             let mut s: String = sub.chars().take(277).collect();
                             s.push_str("...");
@@ -3437,9 +3452,8 @@ impl ColaFeedView {
                         view_for_att.update(cx, |view, cx| {
                             view.clear_pressed_message(cx);
                         });
-                        store_for_att.dispatch_canvas_intent(CanvasIntent::OpenLink {
-                            url: url.clone(),
-                        });
+                        store_for_att
+                            .dispatch_canvas_intent(CanvasIntent::OpenLink { url: url.clone() });
                     });
                 }
 
@@ -3553,10 +3567,12 @@ impl ColaFeedView {
                                 == Some(&(msg_id_for_chip_up.clone(), emoji_for_chip_up.clone()))
                         });
                         if should_toggle {
-                            store_for_chip_up.dispatch_canvas_intent(CanvasIntent::ToggleReaction {
-                                message_id: msg_id_for_chip_up.clone(),
-                                emoji: emoji_for_chip_up.clone(),
-                            });
+                            store_for_chip_up.dispatch_canvas_intent(
+                                CanvasIntent::ToggleReaction {
+                                    message_id: msg_id_for_chip_up.clone(),
+                                    emoji: emoji_for_chip_up.clone(),
+                                },
+                            );
                         }
                     })
                     .on_mouse_up_out(MouseButton::Left, move |_ev, _win, cx| {
@@ -3566,37 +3582,39 @@ impl ColaFeedView {
                     })
                     .child(rx_lp_overlay);
                 if let Some(render_img) = decoded_rx_img {
-                        let rx_img = img(ImageSource::Render(Arc::clone(render_img)))
-                            .max_w(px(16.0))
-                            .max_h(px(16.0))
-                            .object_fit(ObjectFit::Contain);
-                        let rx_el = if self.snapshot.animate_gifs {
-                            rx_img
-                                .id(SharedString::from(format!(
-                                    "rx-img-{}-{}",
-                                    item.id, reaction.emoji
-                                )))
-                                .into_any_element()
-                        } else {
-                            rx_img.into_any_element()
-                        };
-                        chip = chip
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .child(rx_el),
-                            )
-                            .child(SharedString::from(reaction.count.to_string()));
-                } else if let Some(noto_img) = crate::emoji::rasterize_unicode_emoji(&reaction.emoji) {
+                    let rx_img = img(ImageSource::Render(Arc::clone(render_img)))
+                        .max_w(px(16.0))
+                        .max_h(px(16.0))
+                        .object_fit(ObjectFit::Contain);
+                    let rx_el = if self.snapshot.animate_gifs {
+                        rx_img
+                            .id(SharedString::from(format!(
+                                "rx-img-{}-{}",
+                                item.id, reaction.emoji
+                            )))
+                            .into_any_element()
+                    } else {
+                        rx_img.into_any_element()
+                    };
+                    chip = chip
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .w(px(16.0))
+                                .h(px(16.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .child(rx_el),
+                        )
+                        .child(SharedString::from(reaction.count.to_string()));
+                } else if let Some(noto_img) =
+                    crate::emoji::rasterize_unicode_emoji(&reaction.emoji)
+                {
                     chip = chip
                         .flex()
                         .flex_row()
@@ -3837,7 +3855,9 @@ impl ColaFeedView {
             .flex_col()
             .gap(px(if item.reply_to.is_some() { 2.0 } else { 4.0 }))
             .when(is_highlighted, |el| el.bg(palette.accent_soft))
-            .when(!is_highlighted && is_pressed, |el| el.bg(palette.row_active_bg))
+            .when(!is_highlighted && is_pressed, |el| {
+                el.bg(palette.row_active_bg)
+            })
             .when(swipe_offset < -1.0, |el| {
                 el.ml(px(swipe_offset)).mr(px(-swipe_offset))
             })
@@ -3902,7 +3922,11 @@ impl ColaFeedView {
                 );
             }
 
-            let collapsed_preview = reply.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+            let collapsed_preview = reply
+                .preview
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             let preview_clean = if collapsed_preview.chars().count() > 72 {
                 let mut s: String = collapsed_preview.chars().take(71).collect();
                 s.push('…');
@@ -4109,9 +4133,8 @@ impl Render for ColaFeedView {
                         if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
                             return;
                         }
-                        let consumed = view.update(cx, |this, cx| {
-                            this.handle_overscroll_capture(event, cx)
-                        });
+                        let consumed =
+                            view.update(cx, |this, cx| this.handle_overscroll_capture(event, cx));
                         if consumed {
                             cx.stop_propagation();
                         }

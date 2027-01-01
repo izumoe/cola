@@ -1,15 +1,3 @@
-//! Direct CBDT Noto Color Emoji rasterizer for non-iOS GPUI canvases.
-//!
-//! On Android, Linux, and other non-iOS targets, `cosmic-text`'s built-in fallback list checks
-//! monochrome symbol/sans fonts (`DejaVu Sans`, `NotoSansSymbols`) before `Noto Color Emoji`,
-//! causing emojis like `🔥`, `❤️`, and `⚡` to render as monochrome outlines. Android 13+ also
-//! ships COLR v1 system emoji fonts that `swash` cannot render.
-//!
-//! This module loads a CBDT/CBLC `NotoColorEmoji.ttf` directly via `swash`, shapes single emoji
-//! graphemes (including variation selectors, skin tones, flags, keycaps, and ZWJ sequences), and
-//! returns cached BGRA `gpui::RenderImage` bitmaps. On iOS, `rasterize_unicode_emoji` always
-//! returns `None` so stock GPUI / CoreText uses native Apple Color Emoji.
-
 use gpui::RenderImage;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -218,7 +206,9 @@ mod imp {
                 return Some(arc);
             }
 
-            log::warn!("cola-gpui: no CBDT NotoColorEmoji.ttf found; falling back to text glyph rendering");
+            log::warn!(
+                "cola-gpui: no CBDT NotoColorEmoji.ttf found; falling back to text glyph rendering"
+            );
             None
         }
 
@@ -277,7 +267,11 @@ mod imp {
         }
     }
 
-    fn shape_single_glyph(shape_ctx: &mut ShapeContext, font: FontRef<'_>, input: &str) -> Option<u16> {
+    fn shape_single_glyph(
+        shape_ctx: &mut ShapeContext,
+        font: FontRef<'_>,
+        input: &str,
+    ) -> Option<u16> {
         let mut shaper = shape_ctx.builder(font).build();
         shaper.add_str(input);
         let mut ids: SmallVec<[u16; 2]> = SmallVec::new();
@@ -440,7 +434,8 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[test]
     fn rasterizes_cbdt_noto_color_emojis() {
-        for emoji in ["🔥", "❤️", "👍", "🚀", "⚡", "👍🏽", "🇺🇸", "👨‍👩‍👧‍👦"] {
+        for emoji in ["🔥", "❤️", "👍", "🚀", "⚡", "👍🏽", "🇺🇸", "👨‍👩‍👧‍👦"]
+        {
             let rendered = rasterize_unicode_emoji(emoji);
             assert!(
                 rendered.is_some(),

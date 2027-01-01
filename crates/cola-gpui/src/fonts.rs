@@ -1,5 +1,3 @@
-//! Embedded LINE Seed Sans App typeface registration for stock GPUI.
-
 use gpui::App;
 use std::borrow::Cow;
 

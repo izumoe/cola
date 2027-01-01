@@ -1,5 +1,3 @@
-//! Embedded GPUI rendering crate for Cola.
-
 pub mod emoji;
 pub mod feed_view;
 pub mod fonts;
@@ -26,9 +24,8 @@ mod tests {
         let store = ColaStore::new_demo();
         let store_for_window = store.clone();
 
-        let (view, cx) = cx.add_window_view(move |_window, cx| {
-            ColaFeedView::new(store_for_window, cx)
-        });
+        let (view, cx) =
+            cx.add_window_view(move |_window, cx| ColaFeedView::new(store_for_window, cx));
 
         // Initial seed is mounted with 36 demo messages.
         view.read_with(cx, |v, _| {

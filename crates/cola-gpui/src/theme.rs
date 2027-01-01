@@ -1,5 +1,3 @@
-//! Dark and light flat-stream palettes for the embedded GPUI canvas.
-
 use cola_ui_models::DynamicPaletteModel;
 use gpui::{rgb, rgba, Rgba};
 
