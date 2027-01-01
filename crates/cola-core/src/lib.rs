@@ -7,6 +7,7 @@ pub mod auth;
 pub mod dpop;
 pub mod identity;
 pub mod live_sync;
+mod live_sync_parse;
 pub mod media;
 pub mod mock;
 pub mod models;
