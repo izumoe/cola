@@ -15,10 +15,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_CACHE_ENTRIES: usize = 512;
+const MAX_CACHE_ENTRIES: usize = 8 * 1024;
 const MAX_CACHE_BYTES: usize = 96 * 1024 * 1024; // 96 MiB ceiling across memory cache
 const MAX_MEDIA_BYTES: u64 = 8 * 1024 * 1024; // 8 MiB ceiling per avatar/icon/attachment
 const PREFETCH_MAX_WORKERS: usize = 4;
+const FETCH_MAX_WORKERS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaFormat {
@@ -84,6 +85,8 @@ struct MediaCacheInner {
     order: VecDeque<String>,
     total_bytes: usize,
     in_flight: HashSet<String>,
+    pending_fetches: VecDeque<(String, Arc<dyn Fn() + Send + Sync>)>,
+    active_workers: usize,
     http: Option<Client>,
 }
 
@@ -108,6 +111,8 @@ impl MediaCache {
                 order: VecDeque::new(),
                 total_bytes: 0,
                 in_flight: HashSet::new(),
+                pending_fetches: VecDeque::new(),
+                active_workers: 0,
                 http: None,
             }),
             disk_index: RwLock::new(HashMap::new()),
@@ -187,7 +192,10 @@ impl MediaCache {
 
         let (mem_path, cache_dir) = {
             let guard = self.lock_inner();
-            let mem_path = guard.entries.get(url).and_then(|hit| hit.local_path.clone());
+            let mem_path = guard
+                .entries
+                .get(url)
+                .and_then(|hit| hit.local_path.clone());
             (mem_path, guard.cache_dir.clone())
         };
         if let Some(path) = mem_path {
@@ -208,7 +216,7 @@ impl MediaCache {
             return;
         }
 
-        let (cache_dir, client, disk_loaded_path) = {
+        let (should_spawn_worker, disk_loaded_path) = {
             let mut guard = self.lock_inner();
             if guard.entries.contains_key(&url) {
                 touch_lru(&mut guard.order, &url);
@@ -221,20 +229,34 @@ impl MediaCache {
                 if let Some(disk_hit) = load_from_disk(&dir, &url) {
                     let disk_path = disk_hit.local_path.clone();
                     insert_bounded(&mut guard, url.clone(), disk_hit);
-                    (None, None, Some(disk_path))
+                    (false, Some(disk_path))
                 } else {
                     guard.in_flight.insert(url.clone());
                     if guard.http.is_none() {
                         guard.http = build_http_client().ok();
                     }
-                    (guard.cache_dir.clone(), guard.http.clone(), None)
+                    guard
+                        .pending_fetches
+                        .push_back((url.clone(), Arc::clone(&on_loaded)));
+                    let spawn = guard.active_workers < FETCH_MAX_WORKERS;
+                    if spawn {
+                        guard.active_workers += 1;
+                    }
+                    (spawn, None)
                 }
             } else {
                 guard.in_flight.insert(url.clone());
                 if guard.http.is_none() {
                     guard.http = build_http_client().ok();
                 }
-                (None, guard.http.clone(), None)
+                guard
+                    .pending_fetches
+                    .push_back((url.clone(), Arc::clone(&on_loaded)));
+                let spawn = guard.active_workers < FETCH_MAX_WORKERS;
+                if spawn {
+                    guard.active_workers += 1;
+                }
+                (spawn, None)
             }
         };
 
@@ -244,28 +266,49 @@ impl MediaCache {
             return;
         }
 
+        if !should_spawn_worker {
+            return;
+        }
+
         let cache = Arc::clone(self);
-        let url_for_thread = url.clone();
         let spawn_result = thread::Builder::new()
             .name("colibri-media-fetch".into())
-            .spawn(move || {
+            .spawn(move || loop {
+                let next = {
+                    let mut guard = cache.lock_inner();
+                    match guard.pending_fetches.pop_front() {
+                        Some((next_url, cb)) => {
+                            let cache_dir = guard.cache_dir.clone();
+                            let client = guard.http.clone();
+                            Some((next_url, cb, cache_dir, client))
+                        }
+                        None => {
+                            guard.active_workers = guard.active_workers.saturating_sub(1);
+                            None
+                        }
+                    }
+                };
+                let Some((url_for_task, on_loaded, cache_dir, client)) = next else {
+                    break;
+                };
+
                 let fetched = client
                     .as_ref()
-                    .and_then(|http| download_and_store(http, &url_for_thread, cache_dir.as_deref()));
+                    .and_then(|http| download_and_store(http, &url_for_task, cache_dir.as_deref()));
 
                 let mut disk_path_update = None;
                 let mut loaded = false;
                 {
                     let mut guard = cache.lock_inner();
-                    guard.in_flight.remove(&url_for_thread);
+                    guard.in_flight.remove(&url_for_task);
                     if let Some(media) = fetched {
                         disk_path_update = Some(media.local_path.clone());
-                        insert_bounded(&mut guard, url_for_thread.clone(), media);
+                        insert_bounded(&mut guard, url_for_task.clone(), media);
                         loaded = true;
                     }
                 }
                 if let Some(path_opt) = disk_path_update {
-                    cache.update_disk_index(url_for_thread, path_opt);
+                    cache.update_disk_index(url_for_task, path_opt);
                 }
                 if loaded {
                     on_loaded();
@@ -273,7 +316,14 @@ impl MediaCache {
             });
 
         if spawn_result.is_err() {
-            self.lock_inner().in_flight.remove(&url);
+            let mut guard = self.lock_inner();
+            guard.active_workers = guard.active_workers.saturating_sub(1);
+            if guard.active_workers == 0 {
+                if let Some(pos) = guard.pending_fetches.iter().position(|(u, _)| u == &url) {
+                    guard.pending_fetches.remove(pos);
+                    guard.in_flight.remove(&url);
+                }
+            }
         }
     }
 
@@ -358,10 +408,7 @@ impl MediaCache {
                         if Instant::now() >= deadline {
                             break;
                         }
-                        let next_url = queue
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .pop_front();
+                        let next_url = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                         let Some(url) = next_url else {
                             break;
                         };

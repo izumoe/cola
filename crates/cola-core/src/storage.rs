@@ -1,7 +1,7 @@
 //! Pure-Rust local persistence for cached messages, drafts, and ATProto sessions.
 
 use crate::auth::PersistedSession;
-use crate::models::{Channel, Message, Space};
+use crate::models::{Channel, CustomEmoji, Message, Space};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -43,6 +43,8 @@ pub struct WorkspaceCache {
     pub last_channel_by_space: BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub animate_gifs: bool,
+    #[serde(default)]
+    pub cached_emojis: Vec<CustomEmoji>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

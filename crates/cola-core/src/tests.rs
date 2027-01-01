@@ -473,6 +473,7 @@
             reaction_usage: std::collections::BTreeMap::new(),
             last_channel_by_space: std::collections::BTreeMap::new(),
             animate_gifs: true,
+            cached_emojis: Vec::new(),
         };
         store.save_workspace_cache(&cache).unwrap();
 
